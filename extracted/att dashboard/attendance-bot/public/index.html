@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Attendance Feedback</title>
+    <link rel="stylesheet" href="styles.css?v=5" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="logo-mark">AF</div>
+        <div>
+          <h1>Attendance Feedback</h1>
+          <p class="subtitle">
+            Smart insights and actionable recommendations for your daily
+            attendance data.
+          </p>
+        </div>
+      </div>
+      <button id="theme-toggle" class="btn icon-btn">
+        <span class="icon">🌙</span> Dark Mode
+      </button>
+    </header>
+
+    <main>
+      <!-- Upload Panel -->
+      <section class="panel upload-panel">
+        <div class="panel-header">
+          <h2>Upload Workbook</h2>
+          <div class="header-actions">
+            <a href="/api/sample" class="btn ghost small" download>📥 Download Sample</a>
+            <span class="badge-outline">.xlsx / .xlsm</span>
+          </div>
+        </div>
+        <p class="muted">
+          Upload your daily attendance file. The bot reads every worksheet
+          containing agent data.
+        </p>
+
+        <div class="upload-row">
+          <label class="file-drop-zone" id="drop-zone">
+            <input type="file" id="file-input" accept=".xlsx,.xlsm" hidden />
+            <div class="file-drop-content">
+              <span class="upload-icon">📁</span>
+              <span id="file-name-display"
+                >Click to select or drag your Excel file here</span
+              >
+            </div>
+          </label>
+          <button id="upload-btn" class="btn primary">
+            <span class="icon">⚡</span> Upload &amp; Analyze
+          </button>
+        </div>
+
+        <div id="warnings-panel" class="warnings-panel hidden">
+          <button
+            id="warnings-toggle"
+            class="warnings-toggle"
+            type="button"
+            aria-expanded="false"
+          >
+            <span class="warnings-toggle-left">
+              <span class="warnings-icon">ⓘ</span>
+              <span id="warnings-toggle-label">Show upload details</span>
+              <span id="warnings-count" class="warnings-count">0</span>
+            </span>
+            <span class="warnings-chevron">▾</span>
+          </button>
+          <div class="warnings-body">
+            <div class="warnings-inner">
+              <div id="file-status" class="status"></div>
+              <div id="warnings" class="warnings"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LOB, TL & Export Actions Panel -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Filters &amp; Export</h2>
+          <div class="header-actions">
+            <select id="copy-format" class="select-input" title="Copy format">
+              <option value="text">Plain Text</option>
+              <option value="markdown">Teams / Slack Markdown</option>
+            </select>
+            <button id="copy-all" class="btn secondary">
+              <span class="icon">📋</span> Copy Visible Report
+            </button>
+            <button id="export-xlsx" class="btn secondary">
+              <span class="icon">📊</span> Export Excel
+            </button>
+            <button id="export-csv" class="btn ghost">
+              <span class="icon">📄</span> CSV
+            </button>
+          </div>
+        </div>
+        <div class="filter-group-label">Line of Business (LOB)</div>
+        <div id="lob-list" class="lob-list"></div>
+        <div class="filter-group-label" style="margin-top: 14px;">Team Leader (TL)</div>
+        <div id="tl-list" class="lob-list"></div>
+        <div id="copy-status" class="copy-status-msg"></div>
+      </section>
+
+      <!-- Dashboard Panel -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Dashboard Overview</h2>
+        </div>
+
+         <div class="summary-card blue">
+          <div class="summary-icon">📅</div>
+          <div class="summary-info">
+            <div class="summary-label">Report Date</div>
+            <div class="summary-value" id="reportDateValue" style="font-size: 20px;">—</div>
+          </div>
+        </div>
+        
+        <div class="summary-grid">
+          <div class="summary-card gray">
+            <div class="summary-icon">👥</div>
+            <div class="summary-info">
+              <div class="summary-label">Total Agents</div>
+              <div class="summary-value" id="totalAgents">0</div>
+            </div>
+          </div>
+          <div class="summary-card blue">
+            <div class="summary-icon">⚠️</div>
+            <div class="summary-info">
+              <div class="summary-label">Affected Agents</div>
+              <div class="summary-value" id="affectedAgents">0</div>
+            </div>
+          </div>
+          <div class="summary-card red">
+            <div class="summary-icon">⏰</div>
+            <div class="summary-info">
+              <div class="summary-label">Late IN</div>
+              <div class="summary-value" id="lateInCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card red">
+            <div class="summary-icon">🏃</div>
+            <div class="summary-info">
+              <div class="summary-label">Early OUT</div>
+              <div class="summary-value" id="earlyOutCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card orange">
+            <div class="summary-icon">⏳</div>
+            <div class="summary-info">
+              <div class="summary-label">Overtime</div>
+              <div class="summary-value" id="overtimeCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card purple">
+            <div class="summary-icon">📊</div>
+            <div class="summary-info">
+              <div class="summary-label">Staffed Variance</div>
+              <div class="summary-value" id="staffedCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card orange">
+            <div class="summary-icon">☕</div>
+            <div class="summary-info">
+              <div class="summary-label">Late Breaks</div>
+              <div class="summary-value" id="lateBreaksCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card red">
+            <div class="summary-icon">🔌</div>
+            <div class="summary-info">
+              <div class="summary-label">Outage</div>
+              <div class="summary-value" id="outageCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card orange">
+            <div class="summary-icon">🔍</div>
+            <div class="summary-info">
+              <div class="summary-label">Pending Review</div>
+              <div class="summary-value" id="pendingCount">0</div>
+            </div>
+          </div>
+          <div class="summary-card green">
+            <div class="summary-icon">✅</div>
+            <div class="summary-info">
+              <div class="summary-label">Approved</div>
+              <div class="summary-value" id="approvedCount">0</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="charts-grid" id="charts-grid">
+          <div class="chart-card">
+            <h3 class="chart-title">Exceptions by Category</h3>
+            <div id="chart-categories" class="chart-body"></div>
+          </div>
+          <div class="chart-card">
+            <h3 class="chart-title">Approval Status Overview</h3>
+            <div id="chart-approval" class="chart-body"></div>
+          </div>
+        </div>
+
+        <div class="breakdown-header">
+          <h3 class="section-title" style="margin: 0;">Performance Breakdown</h3>
+          <div class="breakdown-toggle">
+            <button type="button" class="btn small secondary active" data-breakdown="lob">By LOB</button>
+            <button type="button" class="btn small ghost" data-breakdown="tl">By Team Leader</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="lob-summary-table">
+            <thead>
+              <tr>
+                <th data-sort="name" class="sortable">LOB ↕</th>
+                <th data-sort="agents" class="sortable">Agents ↕</th>
+                <th data-sort="exceptions" class="sortable">Exceptions ↕</th>
+                <th data-sort="approvedExceptions" class="sortable">Approved ↕</th>
+                <th data-sort="pendingReview" class="sortable">Pending ↕</th>
+                <th data-sort="earlyOut" class="sortable">Early OUT ↕</th>
+                <th data-sort="overtime" class="sortable">Overtime ↕</th>
+                <th data-sort="lateIn" class="sortable">Late IN ↕</th>
+                <th data-sort="staffedVariance" class="sortable">Staffed ↕</th>
+                <th data-sort="lateBreaks" class="sortable">Breaks ↕</th>
+                <th data-sort="outage" class="sortable">Outage ↕</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Findings & Search Panel -->
+      <section class="panel">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="approved">
+            Approved Exceptions
+          </button>
+          <button class="tab-btn" data-tab="pending">Pending Review</button>
+          <button class="tab-btn" data-tab="all">All Findings</button>
+          <button class="tab-btn" data-tab="search">Agent Search</button>
+          <button class="tab-btn" data-tab="chat">AI Chat</button>
+        </div>
+
+        <div id="panel-analysis" class="tab-panel">
+          <div class="filter-bar">
+            <div class="filter-title">Filter by issue type</div>
+            <div id="category-filters" class="filter-chips"></div>
+            <div class="filter-controls-row">
+              <input
+                id="findings-quick-search"
+                type="text"
+                class="quick-search-input"
+                placeholder="Quick filter by agent, TL, or comment..."
+              />
+              <select id="findings-sort" class="select-input" title="Sort findings">
+                <option value="default">Sort: Default Order</option>
+                <option value="severity">Sort: Severity (High first)</option>
+                <option value="diff">Sort: Largest Variance</option>
+                <option value="agent">Sort: Agent Name (A-Z)</option>
+              </select>
+              <label class="toggle-chip">
+                <input type="checkbox" id="group-by-agent" />
+                <span>Group by Agent</span>
+              </label>
+              <div class="filter-actions">
+                <button id="filter-clear" class="btn ghost small" type="button">Clear Filters</button>
+                <button id="reset-view-btn" class="btn secondary small" type="button">↺ Reset View</button>
+              </div>
+            </div>
+          </div>
+          <div id="results" class="cards"></div>
+        </div>
+
+        <div id="panel-search" class="tab-panel hidden">
+          <div class="search-row">
+            <input
+              id="agent-query"
+              type="text"
+              placeholder="e.g., What are the attendance issues for John Doe?"
+            />
+            <button id="agent-search-btn" class="btn primary">Search</button>
+          </div>
+          <div id="search-results"></div>
+        </div>
+
+        <div id="panel-chat" class="tab-panel hidden">
+          <div class="prompt-chips" id="chat-prompt-chips">
+            <button type="button" class="chip prompt-chip" data-prompt="Show all unapproved Early OUT">Unapproved Early OUT</button>
+            <button type="button" class="chip prompt-chip" data-prompt="Who has overtime?">Overtime List</button>
+            <button type="button" class="chip prompt-chip" data-prompt="Show all Late IN">Late IN List</button>
+            <button type="button" class="chip prompt-chip" data-prompt="Show all outages">Outages</button>
+            <button type="button" class="chip prompt-chip" data-prompt="Show staffed time variance">Staffed Variance</button>
+          </div>
+          <div id="chat-messages" class="chat-messages"></div>
+          <div class="chat-input-row">
+            <input
+              id="chat-input"
+              type="text"
+              placeholder="Ask a question about the attendance data..."
+            />
+            <button id="chat-send" class="btn primary">Send</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="app.js?v=5"></script>
+  </body>
+</html>

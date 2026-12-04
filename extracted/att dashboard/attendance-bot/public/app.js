@@ -1,0 +1,895 @@
+const state = {
+  uploadId: null,
+  lobs: [],
+  selectedLobs: [],
+  tls: [],
+  selectedTls: [],
+  analysis: null,
+  activeTab: 'approved',
+  selectedCategories: [],
+  dismissedCardIds: new Set(),
+  chatContext: { agentName: null },
+  cardIndex: new Map(),
+  breakdownMode: 'lob',
+  tableSort: { key: 'name', dir: 'asc' },
+  findingsSort: 'default',
+  quickSearch: '',
+  groupByAgent: false,
+  copyFormat: 'text',
+  currentFileKey: null
+};
+
+function $(selector) { return document.querySelector(selector); }
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
+}
+
+async function apiFetch(url, options = {}) {
+  const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Request failed.');
+  return data;
+}
+
+/* ---------- Theme ---------- */
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem('sei-attendance-theme', theme);
+  const button = $('#theme-toggle');
+  if (button) button.innerHTML = theme === 'dark' ? '<span class="icon">☀️</span> Light Mode' : '<span class="icon">🌙</span> Dark Mode';
+}
+
+function initTheme() {
+  const savedTheme = localStorage.getItem('sei-attendance-theme') || 'light';
+  setTheme(savedTheme);
+  $('#theme-toggle').addEventListener('click', () => {
+    const current = document.documentElement.dataset.theme;
+    setTheme(current === 'dark' ? 'light' : 'dark');
+  });
+}
+
+/* ---------- Collapsible Upload Details ---------- */
+function toggleUploadDetails() {
+  const panel = $('#warnings-panel');
+  if (!panel) return;
+  const isOpen = panel.classList.toggle('open');
+  const toggle = $('#warnings-toggle');
+  const label = $('#warnings-toggle-label');
+  if (toggle) toggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  if (label) label.textContent = isOpen ? 'Hide upload details' : 'Show upload details';
+}
+
+function openUploadDetails() {
+  const panel = $('#warnings-panel');
+  const toggle = $('#warnings-toggle');
+  const label = $('#warnings-toggle-label');
+  if (panel) panel.classList.add('open');
+  if (toggle) toggle.setAttribute('aria-expanded', 'true');
+  if (label) label.textContent = 'Hide upload details';
+}
+
+function setUploadStatus(text) {
+  const panel = $('#warnings-panel');
+  const status = $('#file-status');
+  if (panel) panel.classList.remove('hidden');
+  if (status) status.textContent = text;
+  openUploadDetails();
+}
+
+function renderWarnings(warnings = []) {
+  const panel = $('#warnings-panel');
+  const container = $('#warnings');
+  const countBadge = $('#warnings-count');
+  if (!panel || !container) return;
+  if (countBadge) countBadge.textContent = String(warnings.length);
+  if (!warnings.length) { container.innerHTML = ''; return; }
+  panel.classList.remove('hidden');
+  container.innerHTML = warnings.map(w => `<div class="warning-item">${escapeHtml(w)}</div>`).join('');
+}
+
+/* ---------- Report Date Helper ---------- */
+function getReportDate(fileName, fileObj) {
+  if (!fileName) return '—';
+  const regex = /(\d{1,4}[.\-/]\d{1,2}[.\-/]\d{1,4})/;
+  const match = fileName.match(regex);
+  if (match) return match[1];
+  if (fileObj) {
+    const lastMod = fileObj.lastModifiedDate || new Date(fileObj.lastModified);
+    if (lastMod) return lastMod.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  }
+  return '—';
+}
+
+/* ---------- LOB Controls ---------- */
+function renderLobs() {
+  const container = $('#lob-list');
+  container.innerHTML = '';
+  const allLabel = document.createElement('label');
+  allLabel.className = 'lob-item';
+  const allCheckbox = document.createElement('input');
+  allCheckbox.type = 'checkbox';
+  allCheckbox.checked = state.selectedLobs.length === 0;
+  allCheckbox.addEventListener('change', () => {
+    state.selectedLobs = [];
+    renderLobs();
+    analyzeWorkbook();
+  });
+  allLabel.appendChild(allCheckbox);
+  allLabel.appendChild(document.createTextNode('All LOBs'));
+  container.appendChild(allLabel);
+
+  for (const lob of state.lobs) {
+    const label = document.createElement('label');
+    label.className = 'lob-item';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = state.selectedLobs.includes(lob);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) { if (!state.selectedLobs.includes(lob)) state.selectedLobs.push(lob); }
+      else { state.selectedLobs = state.selectedLobs.filter(i => i !== lob); }
+      renderLobs();
+      analyzeWorkbook();
+    });
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode(lob));
+    container.appendChild(label);
+  }
+}
+
+function renderTls() {
+  const container = $('#tl-list');
+  if (!container) return;
+  container.innerHTML = '';
+
+  const allLabel = document.createElement('label');
+  allLabel.className = 'lob-item';
+  const allCheckbox = document.createElement('input');
+  allCheckbox.type = 'checkbox';
+  allCheckbox.checked = state.selectedTls.length === 0;
+  allCheckbox.addEventListener('change', () => {
+    state.selectedTls = [];
+    renderTls();
+    analyzeWorkbook();
+  });
+  allLabel.appendChild(allCheckbox);
+  allLabel.appendChild(document.createTextNode('All TLs'));
+  container.appendChild(allLabel);
+
+  for (const tl of state.tls) {
+    const label = document.createElement('label');
+    label.className = 'lob-item';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = state.selectedTls.includes(tl);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) { if (!state.selectedTls.includes(tl)) state.selectedTls.push(tl); }
+      else { state.selectedTls = state.selectedTls.filter(i => i !== tl); }
+      renderTls();
+      analyzeWorkbook();
+    });
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode(tl));
+    container.appendChild(label);
+  }
+}
+
+/* ---------- Charts & Dashboard ---------- */
+function renderCharts(summary) {
+  const catContainer = $('#chart-categories');
+  const appContainer = $('#chart-approval');
+  if (!catContainer || !appContainer) return;
+
+  const counts = summary?.counts || {};
+  const categories = [
+    { label: 'Late IN', value: counts.lateIn || 0, color: 'var(--red)' },
+    { label: 'Early OUT', value: counts.earlyOut || 0, color: 'var(--red)' },
+    { label: 'Overtime', value: counts.overtime || 0, color: 'var(--orange)' },
+    { label: 'Staffed Var.', value: counts.staffedVariance || 0, color: 'var(--purple)' },
+    { label: 'Late Breaks', value: counts.lateBreaks || 0, color: 'var(--orange)' },
+    { label: 'Outage', value: counts.outage || 0, color: 'var(--blue)' }
+  ];
+
+  const maxVal = Math.max(1, ...categories.map(c => c.value));
+  catContainer.innerHTML = categories.map(c => {
+    const pct = Math.round((c.value / maxVal) * 100);
+    return `
+      <div class="bar-row">
+        <span class="bar-label">${escapeHtml(c.label)}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${c.color};"></div></div>
+        <span class="bar-value">${c.value}</span>
+      </div>`;
+  }).join('');
+
+  const approved = counts.approvedExceptions || 0;
+  const pending = counts.pendingReview || 0;
+  const info = Math.max(0, (counts.totalFindings || 0) - approved - pending);
+  const total = Math.max(1, approved + pending + info);
+
+  const r = 42;
+  const circ = 2 * Math.PI * r;
+  const appLen = (approved / total) * circ;
+  const pendLen = (pending / total) * circ;
+  const infoLen = (info / total) * circ;
+
+  appContainer.innerHTML = `
+    <div class="donut-wrap">
+      <svg width="110" height="110" viewBox="0 0 110 110" aria-label="Approval ratio chart">
+        <circle cx="55" cy="55" r="${r}" fill="none" stroke="var(--border)" stroke-width="14"></circle>
+        <circle cx="55" cy="55" r="${r}" fill="none" stroke="var(--green)" stroke-width="14"
+          stroke-dasharray="${appLen} ${circ}" stroke-dashoffset="0" transform="rotate(-90 55 55)"></circle>
+        <circle cx="55" cy="55" r="${r}" fill="none" stroke="var(--orange)" stroke-width="14"
+          stroke-dasharray="${pendLen} ${circ}" stroke-dashoffset="${-appLen}" transform="rotate(-90 55 55)"></circle>
+        <circle cx="55" cy="55" r="${r}" fill="none" stroke="var(--blue)" stroke-width="14"
+          stroke-dasharray="${infoLen} ${circ}" stroke-dashoffset="${-(appLen + pendLen)}" transform="rotate(-90 55 55)"></circle>
+        <text x="55" y="59" text-anchor="middle" fill="var(--text-main)" font-size="16" font-weight="700">${counts.totalFindings || 0}</text>
+      </svg>
+      <div class="donut-legend">
+        <div class="legend-item"><span class="legend-dot" style="background:var(--green)"></span> Approved: <strong>${approved}</strong></div>
+        <div class="legend-item"><span class="legend-dot" style="background:var(--orange)"></span> Pending Review: <strong>${pending}</strong></div>
+        <div class="legend-item"><span class="legend-dot" style="background:var(--blue)"></span> Informational: <strong>${info}</strong></div>
+      </div>
+    </div>`;
+}
+
+function renderSummary() {
+  const summary = state.analysis?.summary;
+  $('#totalAgents').textContent = summary?.totalAgents ?? 0;
+  $('#affectedAgents').textContent = summary?.affectedAgents ?? 0;
+  $('#lateInCount').textContent = summary?.counts?.lateIn ?? 0;
+  $('#earlyOutCount').textContent = summary?.counts?.earlyOut ?? 0;
+  $('#overtimeCount').textContent = summary?.counts?.overtime ?? 0;
+  $('#staffedCount').textContent = summary?.counts?.staffedVariance ?? 0;
+  if ($('#lateBreaksCount')) $('#lateBreaksCount').textContent = summary?.counts?.lateBreaks ?? 0;
+  if ($('#outageCount')) $('#outageCount').textContent = summary?.counts?.outage ?? 0;
+  $('#pendingCount').textContent = summary?.counts?.pendingReview ?? 0;
+  $('#approvedCount').textContent = summary?.counts?.approvedExceptions ?? 0;
+
+  renderCharts(summary);
+
+  const isTl = state.breakdownMode === 'tl';
+  const nameHeader = $('#lob-summary-table thead th[data-sort="name"]');
+  if (nameHeader) nameHeader.textContent = `${isTl ? 'Team Leader' : 'LOB'} ↕`;
+
+  const rawRows = isTl ? (summary?.byTl || []) : (summary?.byLob || []);
+  const rows = [...rawRows].sort((a, b) => {
+    const key = state.tableSort.key;
+    const dir = state.tableSort.dir === 'asc' ? 1 : -1;
+    if (key === 'name') {
+      const valA = isTl ? a.tl : a.lob;
+      const valB = isTl ? b.tl : b.lob;
+      return valA.localeCompare(valB) * dir;
+    }
+    return ((a[key] || 0) - (b[key] || 0)) * dir;
+  });
+
+  const tbody = $('#lob-summary-table tbody');
+  tbody.innerHTML = '';
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="11">No ${isTl ? 'Team Leader' : 'LOB'} data available.</td></tr>`;
+    return;
+  }
+
+  for (const item of rows) {
+    const label = isTl ? item.tl : item.lob;
+    const row = document.createElement('tr');
+    row.className = 'clickable-row';
+    row.title = `Click to filter by ${label}`;
+    row.innerHTML = `<td>${escapeHtml(label)}</td><td>${item.agents}</td><td>${item.exceptions}</td><td>${item.approvedExceptions}</td><td>${item.pendingReview}</td><td>${item.earlyOut}</td><td>${item.overtime}</td><td>${item.lateIn}</td><td>${item.staffedVariance}</td><td>${item.lateBreaks || 0}</td><td>${item.outage || 0}</td>`;
+    row.addEventListener('click', () => {
+      if (isTl) {
+        state.selectedTls = state.selectedTls.includes(label) ? [] : [label];
+        renderTls();
+      } else {
+        state.selectedLobs = state.selectedLobs.includes(label) ? [] : [label];
+        renderLobs();
+      }
+      analyzeWorkbook();
+    });
+    tbody.appendChild(row);
+  }
+}
+
+/* ---------- Cards ---------- */
+function field(label, value) {
+  if (!value && value !== 0) return '';
+  return `<div><div class="field-label">${escapeHtml(label)}</div><div class="field-value">${escapeHtml(value)}</div></div>`;
+}
+
+function findingToText(finding) {
+  const lines = [
+    `Agent: ${finding.agentName}`, `LOB: ${finding.lob}`, `Worksheet: ${finding.sheet} (row ${finding.row})`,
+    `Issue: ${finding.issue}`, `Actual: ${finding.actual}`, `Scheduled: ${finding.scheduled}`,
+    `Difference: ${finding.diffDisplay}`, `Approval: ${finding.approvalStatus}`,
+    `Comments: ${finding.comments}`, `WFM Comments: ${finding.wfmComments}`, `Action: ${finding.action}`
+  ];
+  return lines.join('\n');
+}
+
+function findingToMarkdown(finding) {
+  const parts = [
+    `**${finding.agentName}** — *${finding.issue}* (${finding.approvalStatus})`,
+    `- **LOB / TL:** ${finding.lob}${finding.tl ? ` | TL: ${finding.tl}` : ''}`,
+    `- **Source:** ${finding.sheet} (row ${finding.row})`
+  ];
+  if (finding.actual || finding.scheduled) {
+    parts.push(`- **Time:** Actual ${finding.actual || '—'} / Scheduled ${finding.scheduled || '—'}`);
+  }
+  if (finding.diffDisplay) parts.push(`- **Difference:** ${finding.diffDisplay}`);
+  if (finding.comments) parts.push(`- **Comments:** ${finding.comments}`);
+  if (finding.wfmComments) parts.push(`- **WFM Comments:** ${finding.wfmComments}`);
+  parts.push(`- **Action:** ${finding.action}`);
+  return parts.join('\n');
+}
+
+function formatFindingForCopy(finding) {
+  return state.copyFormat === 'markdown' ? findingToMarkdown(finding) : findingToText(finding);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (error) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text; document.body.appendChild(textarea); textarea.select(); document.execCommand('copy'); document.body.removeChild(textarea);
+    return true;
+  }
+}
+
+function findingCard(finding) {
+  state.cardIndex.set(finding.id, finding);
+  const approvalColor = finding.approved ? 'green' : finding.approvalStatus === 'No' ? 'red' : 'gray';
+  const warnings = finding.warnings?.length ? `<div class="warning-box">${finding.warnings.map(escapeHtml).join('<br>')}</div>` : '';
+  return `
+    <article class="card border-${finding.color}">
+      <button class="card-dismiss-btn" data-id="${finding.id}" title="Dismiss finding">×</button>
+      <div class="card-header"><div class="card-title">${escapeHtml(finding.agentName)}</div></div>
+      <div class="badges">
+        <span class="badge bg-${finding.color}">${escapeHtml(finding.issue)}</span>
+        <span class="badge bg-${approvalColor}">Approval: ${escapeHtml(finding.approvalStatus)}</span>
+        <span class="badge bg-gray">${escapeHtml(finding.sheet)} row ${finding.row}</span>
+      </div>
+      <div class="card-grid">
+        ${field('LOB', finding.lob)} ${field('Team Leader', finding.tl)}
+        ${field('Actual', finding.actual)} ${field('Scheduled', finding.scheduled)}
+        ${field('Difference', finding.diffDisplay)} ${field('Source', finding.source)}
+        ${field('Comments', finding.comments)} ${field('WFM Comments', finding.wfmComments)}
+      </div>
+      ${warnings}
+      <div class="action-box"><div class="field-label">Recommended Action</div><div class="field-value">${escapeHtml(finding.action)}</div></div>
+      <button class="btn secondary copy-btn" data-id="${finding.id}">Copy Message</button>
+    </article>`;
+}
+
+/* ---------- Filters ---------- */
+const CATEGORY_OPTIONS = [
+  { key: 'late_in', label: 'Late IN', categories: ['late_in'] },
+  { key: 'early_in', label: 'Early IN', categories: ['early_in'] },
+  { key: 'early_out', label: 'Early OUT', categories: ['early_out', 'early_out_extra'] },
+  { key: 'overtime', label: 'Overtime', categories: ['overtime'] },
+  { key: 'staffed', label: 'Staffed Time', categories: ['staffed_variance', 'staffed_calculated_discrepancy'] },
+  { key: 'breaks', label: 'Late / Exceed Breaks', categories: ['late_breaks'] },
+  { key: 'outage', label: 'Outage', categories: ['outage', 'outage_not_approved'] },
+  { key: 'total_late', label: 'Total Late', categories: ['total_late'] },
+  { key: 'leave', label: 'Leave', categories: ['approved_leave', 'unapproved_leave'] },
+  { key: 'other', label: 'Other', categories: ['other'] }
+];
+
+function findingCategoryGroup(finding) {
+  for (const option of CATEGORY_OPTIONS) { if (option.categories.includes(finding.category)) return option.key; }
+  return 'other';
+}
+
+function filterFindingsByCategory(findings) {
+  if (!state.selectedCategories.length) return findings;
+  return findings.filter(f => state.selectedCategories.includes(findingCategoryGroup(f)));
+}
+
+function renderCategoryFilters() {
+  const container = $('#category-filters');
+  if (!container) return;
+  container.innerHTML = '';
+  const allFindings = state.analysis?.findings || [];
+  for (const option of CATEGORY_OPTIONS) {
+    const count = allFindings.filter(f => findingCategoryGroup(f) === option.key).length;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip' + (state.selectedCategories.includes(option.key) ? ' active' : '');
+    chip.innerHTML = `<span>${option.label}</span><span class="chip-count">${count}</span>`;
+    chip.addEventListener('click', () => {
+      if (state.selectedCategories.includes(option.key)) state.selectedCategories = state.selectedCategories.filter(k => k !== option.key);
+      else state.selectedCategories.push(option.key);
+      renderCategoryFilters();
+      renderCards();
+    });
+    container.appendChild(chip);
+  }
+}
+
+/* ---------- Dismiss & Reset ---------- */
+function saveDismissals() {
+  if (!state.currentFileKey) return;
+  try {
+    localStorage.setItem(`sei-dismissed-${state.currentFileKey}`, JSON.stringify([...state.dismissedCardIds]));
+  } catch (e) { /* ignore storage quota errors */ }
+}
+
+function loadDismissals(fileKey) {
+  state.currentFileKey = fileKey;
+  state.dismissedCardIds.clear();
+  if (!fileKey) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem(`sei-dismissed-${fileKey}`) || '[]');
+    if (Array.isArray(saved)) saved.forEach(id => state.dismissedCardIds.add(id));
+  } catch (e) { /* ignore parse errors */ }
+}
+
+function dismissCard(id) {
+  state.dismissedCardIds.add(id);
+  saveDismissals();
+  renderCards();
+}
+
+function resetView() {
+  state.dismissedCardIds.clear();
+  saveDismissals();
+  renderCards();
+}
+
+function clearDismissalsOnNewUpload() {
+  state.dismissedCardIds.clear();
+}
+
+const SEVERITY_RANK = { high: 0, medium: 1, info: 2 };
+
+function getCurrentFindings() {
+  if (!state.analysis) return [];
+  let findings = [];
+  if (state.activeTab === 'approved') findings = state.analysis.approvedExceptions;
+  else if (state.activeTab === 'pending') findings = state.analysis.pendingReview;
+  else if (state.activeTab === 'all') findings = state.analysis.findings;
+
+  let filtered = filterFindingsByCategory(findings).filter(f => !state.dismissedCardIds.has(f.id));
+
+  if (state.quickSearch) {
+    const q = state.quickSearch.toLowerCase();
+    filtered = filtered.filter(f =>
+      (f.agentName || '').toLowerCase().includes(q) ||
+      (f.tl || '').toLowerCase().includes(q) ||
+      (f.lob || '').toLowerCase().includes(q) ||
+      (f.issue || '').toLowerCase().includes(q) ||
+      (f.comments || '').toLowerCase().includes(q) ||
+      (f.wfmComments || '').toLowerCase().includes(q)
+    );
+  }
+
+  if (state.findingsSort === 'severity') {
+    filtered = [...filtered].sort((a, b) => (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3));
+  } else if (state.findingsSort === 'diff') {
+    filtered = [...filtered].sort((a, b) => Math.abs(b.diffMinutes || 0) - Math.abs(a.diffMinutes || 0));
+  } else if (state.findingsSort === 'agent') {
+    filtered = [...filtered].sort((a, b) => (a.agentName || '').localeCompare(b.agentName || ''));
+  }
+
+  return filtered;
+}
+
+function groupedAgentCard(agentName, items) {
+  const first = items[0];
+  const hasHigh = items.some(i => i.severity === 'high');
+  const border = hasHigh ? 'red' : items[0].color || 'blue';
+  const rowsHtml = items.map(f => {
+    state.cardIndex.set(f.id, f);
+    const appColor = f.approved ? 'green' : f.approvalStatus === 'No' ? 'red' : 'gray';
+    return `
+      <div class="agent-group-item">
+        <div class="badges" style="margin-bottom:6px;">
+          <span class="badge bg-${f.color}">${escapeHtml(f.issue)}</span>
+          <span class="badge bg-${appColor}">Approval: ${escapeHtml(f.approvalStatus)}</span>
+          ${f.diffDisplay ? `<span class="badge bg-gray">${escapeHtml(f.diffDisplay)}</span>` : ''}
+        </div>
+        <div class="muted" style="font-size:12px;">${escapeHtml(f.action)}</div>
+      </div>`;
+  }).join('');
+
+  return `
+    <article class="card border-${border}">
+      <div class="card-header">
+        <div class="card-title">${escapeHtml(agentName)}</div>
+      </div>
+      <div class="card-grid" style="margin-bottom:8px;">
+        ${field('LOB', first.lob)} ${field('Team Leader', first.tl)}
+        ${field('Findings Count', items.length)} ${field('Worksheet', first.sheet)}
+      </div>
+      <div class="agent-group-items">${rowsHtml}</div>
+    </article>`;
+}
+
+function renderCards() {
+  state.cardIndex.clear();
+  const container = $('#results');
+  const findings = getCurrentFindings();
+  if (!findings.length) {
+    const hasDismissed = state.dismissedCardIds.size > 0;
+    container.innerHTML = `<div class="empty">${hasDismissed ? 'All findings dismissed. Click "↺ Reset View" to show them again.' : 'No findings match your current filters.'}</div>`;
+    return;
+  }
+
+  if (state.groupByAgent) {
+    const groups = new Map();
+    for (const f of findings) {
+      const key = f.agentName || 'Unknown';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(f);
+    }
+    container.innerHTML = Array.from(groups.entries())
+      .map(([agentName, items]) => groupedAgentCard(agentName, items))
+      .join('');
+    return;
+  }
+
+  container.innerHTML = findings.map(findingCard).join('');
+}
+
+function renderChatCards(cards, container) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'cards';
+  wrapper.innerHTML = cards.map(findingCard).join('');
+  container.appendChild(wrapper);
+}
+
+function addChatMessage(sender, text) {
+  const container = $('#chat-messages');
+  const message = document.createElement('div');
+  message.className = `chat-message ${sender}`;
+  message.textContent = text;
+  container.appendChild(message);
+  container.scrollTop = container.scrollHeight;
+  return message;
+}
+
+/* ---------- Upload & Analysis ---------- */
+async function uploadWorkbook() {
+  const fileInput = $('#file-input');
+  const file = fileInput.files[0];
+  if (!file) { setUploadStatus('Please choose an Excel file first.'); return; }
+
+  const uploadBtn = $('#upload-btn');
+  if (uploadBtn) {
+    uploadBtn.classList.add('loading');
+    uploadBtn.innerHTML = '<span class="icon">⏳</span> Analyzing...';
+  }
+  setUploadStatus('Uploading and parsing workbook...');
+
+  const formData = new FormData();
+  formData.append('file', file);
+
+  try {
+    const response = await fetch('/api/upload', { method: 'POST', body: formData });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Upload failed.');
+
+    state.uploadId = data.uploadId;
+    state.lobs = data.lobs || [];
+    state.tls = data.tls || [];
+    state.selectedLobs = [];
+    state.selectedTls = [];
+    state.selectedCategories = [];
+
+    const reportDate = data.reportDate || getReportDate(data.fileName, file);
+    loadDismissals(`${data.fileName}::${reportDate}`);
+
+    renderWarnings(data.warnings);
+    renderLobs();
+    renderTls();
+
+    const dateElement = $('#reportDateValue');
+    if (dateElement) dateElement.textContent = reportDate;
+
+    setUploadStatus(`Uploaded ${data.fileName}. Available sheets: ${data.availableSheets.join(', ') || 'none'}.`);
+    await analyzeWorkbook();
+  } catch (error) {
+    setUploadStatus(error.message);
+  } finally {
+    if (uploadBtn) {
+      uploadBtn.classList.remove('loading');
+      uploadBtn.innerHTML = '<span class="icon">⚡</span> Upload &amp; Analyze';
+    }
+  }
+}
+
+async function analyzeWorkbook() {
+  if (!state.uploadId) return;
+  try {
+    const data = await apiFetch('/api/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ uploadId: state.uploadId, lobs: state.selectedLobs, tls: state.selectedTls })
+    });
+    state.analysis = data.analysis;
+    renderSummary();
+    renderCategoryFilters();
+    if (['approved', 'pending', 'all'].includes(state.activeTab)) renderCards();
+  } catch (error) { setUploadStatus(error.message); }
+}
+
+async function exportReport(format) {
+  if (!state.uploadId) {
+    $('#copy-status').textContent = 'Upload a workbook before exporting.';
+    setTimeout(() => { $('#copy-status').textContent = ''; }, 3000);
+    return;
+  }
+  try {
+    const visibleFindings = getCurrentFindings();
+    const response = await fetch('/api/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uploadId: state.uploadId,
+        lobs: state.selectedLobs,
+        tls: state.selectedTls,
+        format,
+        findings: visibleFindings.length ? visibleFindings : null
+      })
+    });
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err.error || 'Export failed.');
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = format === 'csv' ? 'attendance-findings.csv' : 'attendance-analysis.xlsx';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    $('#copy-status').textContent = `Exported ${format.toUpperCase()} report.`;
+    setTimeout(() => { $('#copy-status').textContent = ''; }, 3000);
+  } catch (error) {
+    $('#copy-status').textContent = error.message;
+  }
+}
+
+/* ---------- Chat & Search ---------- */
+async function askBot(question, targetSelector, isChat = false) {
+  if (!state.uploadId) {
+    if (isChat) addChatMessage('bot', 'Please upload an attendance workbook first.');
+    else $(targetSelector).innerHTML = '<div class="empty">Upload a workbook first.</div>';
+    return;
+  }
+  try {
+    const answer = await apiFetch('/api/ask', { method: 'POST', body: JSON.stringify({ uploadId: state.uploadId, question, lobs: state.selectedLobs, tls: state.selectedTls, context: state.chatContext }) });
+    
+    if (!isChat) {
+      const container = $(targetSelector);
+      container.innerHTML = '';
+      if (answer.text) {
+        const textBlock = document.createElement('div');
+        textBlock.className = 'empty'; textBlock.style.whiteSpace = 'pre-wrap'; textBlock.textContent = answer.text;
+        container.appendChild(textBlock);
+      }
+      if (answer.candidates?.length) {
+        const buttons = document.createElement('div');
+        buttons.className = 'candidate-buttons';
+        for (const candidate of answer.candidates) {
+          const button = document.createElement('button');
+          button.className = 'btn secondary'; button.textContent = candidate;
+          button.addEventListener('click', () => askBot(`Show all attendance exceptions for ${candidate}`, targetSelector));
+          buttons.appendChild(button);
+        }
+        container.appendChild(buttons);
+      }
+      if (answer.cards?.length) {
+        const cards = document.createElement('div');
+        cards.className = 'cards';
+        cards.innerHTML = answer.cards.map(findingCard).join('');
+        container.appendChild(cards);
+        const names = [...new Set(answer.cards.map(c => c.agentName))];
+        if (names.length === 1) state.chatContext.agentName = names[0];
+      }
+      return;
+    }
+
+    if (answer.text) addChatMessage('bot', answer.text);
+    const container = $('#chat-messages');
+    if (answer.candidates?.length) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'chat-message bot candidate-buttons';
+      for (const candidate of answer.candidates) {
+        const button = document.createElement('button');
+        button.className = 'btn secondary'; button.textContent = candidate;
+        button.addEventListener('click', () => { addChatMessage('user', `Show all attendance exceptions for ${candidate}`); askBot(`Show all attendance exceptions for ${candidate}`, null, true); });
+        wrapper.appendChild(button);
+      }
+      container.appendChild(wrapper);
+      container.scrollTop = container.scrollHeight;
+    }
+    if (answer.cards?.length) {
+      renderChatCards(answer.cards, container);
+      container.scrollTop = container.scrollHeight;
+      const names = [...new Set(answer.cards.map(c => c.agentName))];
+      if (names.length === 1) state.chatContext.agentName = names[0];
+    }
+  } catch (error) {
+    if (isChat) addChatMessage('bot', error.message);
+    else $(targetSelector).innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+/* ---------- Tabs & Events ---------- */
+function initTabs() {
+  const buttons = document.querySelectorAll('.tab-btn');
+  buttons.forEach(button => {
+    button.addEventListener('click', () => {
+      state.activeTab = button.dataset.tab;
+      buttons.forEach(item => item.classList.toggle('active', item === button));
+      $('#panel-analysis').classList.toggle('hidden', !['approved', 'pending', 'all'].includes(state.activeTab));
+      $('#panel-search').classList.toggle('hidden', state.activeTab !== 'search');
+      $('#panel-chat').classList.toggle('hidden', state.activeTab !== 'chat');
+      if (['approved', 'pending', 'all'].includes(state.activeTab)) renderCards();
+    });
+  });
+}
+
+function initEvents() {
+  const warningsToggle = $('#warnings-toggle');
+  if (warningsToggle) warningsToggle.addEventListener('click', toggleUploadDetails);
+
+  const filterClear = $('#filter-clear');
+  if (filterClear) filterClear.addEventListener('click', () => {
+    state.selectedCategories = [];
+    state.quickSearch = '';
+    if ($('#findings-quick-search')) $('#findings-quick-search').value = '';
+    renderCategoryFilters();
+    renderCards();
+  });
+
+  const resetBtn = $('#reset-view-btn');
+  if (resetBtn) resetBtn.addEventListener('click', resetView);
+
+  const quickSearch = $('#findings-quick-search');
+  if (quickSearch) quickSearch.addEventListener('input', (e) => {
+    state.quickSearch = e.target.value.trim();
+    renderCards();
+  });
+
+  const sortSelect = $('#findings-sort');
+  if (sortSelect) sortSelect.addEventListener('change', (e) => {
+    state.findingsSort = e.target.value;
+    renderCards();
+  });
+
+  const groupToggle = $('#group-by-agent');
+  if (groupToggle) groupToggle.addEventListener('change', (e) => {
+    state.groupByAgent = e.target.checked;
+    renderCards();
+  });
+
+  const copyFormat = $('#copy-format');
+  if (copyFormat) copyFormat.addEventListener('change', (e) => {
+    state.copyFormat = e.target.value;
+  });
+
+  const exportXlsx = $('#export-xlsx');
+  if (exportXlsx) exportXlsx.addEventListener('click', () => exportReport('xlsx'));
+
+  const exportCsv = $('#export-csv');
+  if (exportCsv) exportCsv.addEventListener('click', () => exportReport('csv'));
+
+  document.querySelectorAll('[data-breakdown]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.breakdownMode = btn.dataset.breakdown;
+      document.querySelectorAll('[data-breakdown]').forEach(b => {
+        b.classList.toggle('secondary', b === btn);
+        b.classList.toggle('active', b === btn);
+        b.classList.toggle('ghost', b !== btn);
+      });
+      renderSummary();
+    });
+  });
+
+  document.querySelectorAll('#lob-summary-table th.sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sort;
+      if (state.tableSort.key === key) {
+        state.tableSort.dir = state.tableSort.dir === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.tableSort.key = key;
+        state.tableSort.dir = key === 'name' ? 'asc' : 'desc';
+      }
+      renderSummary();
+    });
+  });
+
+  const dropZone = $('#drop-zone');
+  if (dropZone) {
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        $('#file-input').files = dt.files;
+        $('#file-name-display').textContent = `Selected: ${file.name}`;
+        uploadWorkbook();
+      }
+    });
+  }
+
+  document.querySelectorAll('.prompt-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const prompt = chip.dataset.prompt;
+      if (!prompt) return;
+      addChatMessage('user', prompt);
+      askBot(prompt, null, true);
+    });
+  });
+
+  $('#upload-btn').addEventListener('click', uploadWorkbook);
+
+  $('#file-input').addEventListener('change', (event) => {
+    const file = event.target.files[0];
+    if (file) {
+      const display = $('#file-name-display');
+      if (display) display.textContent = `Selected: ${file.name}`;
+      uploadWorkbook();
+    }
+  });
+
+  $('#copy-all').addEventListener('click', async () => {
+    const findings = getCurrentFindings();
+    if (!findings.length) { $('#copy-status').textContent = 'No visible findings to copy.'; return; }
+    const sep = state.copyFormat === 'markdown' ? '\n\n---\n\n' : '\n\n---\n\n';
+    const text = findings.map(formatFindingForCopy).join(sep);
+    await copyText(text);
+    $('#copy-status').textContent = `Copied visible report (${state.copyFormat === 'markdown' ? 'Markdown' : 'Plain Text'}) to clipboard.`;
+    setTimeout(() => { $('#copy-status').textContent = ''; }, 3000);
+  });
+
+  $('#agent-search-btn').addEventListener('click', () => {
+    const query = $('#agent-query').value.trim();
+    if (!query) return;
+    askBot(query, '#search-results');
+  });
+  $('#agent-query').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('#agent-search-btn').click(); });
+
+  $('#chat-send').addEventListener('click', () => {
+    const input = $('#chat-input');
+    const question = input.value.trim();
+    if (!question) return;
+    addChatMessage('user', question);
+    input.value = '';
+    askBot(question, null, true);
+  });
+  $('#chat-input').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('#chat-send').click(); });
+
+  document.addEventListener('click', async (event) => {
+    const dismissBtn = event.target.closest('.card-dismiss-btn');
+    if (dismissBtn) { dismissCard(dismissBtn.dataset.id); return; }
+
+    if (event.target.classList.contains('copy-btn')) {
+      const id = event.target.dataset.id;
+      const finding = state.cardIndex.get(id);
+      if (!finding) return;
+      await copyText(formatFindingForCopy(finding));
+      event.target.textContent = 'Copied!';
+      setTimeout(() => { event.target.textContent = 'Copy Message'; }, 2000);
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  initTheme();
+  initTabs();
+  initEvents();
+  renderLobs();
+  renderTls();
+  renderSummary();
+  renderCategoryFilters();
+  renderCards();
+});
