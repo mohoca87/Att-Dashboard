@@ -2146,7 +2146,7 @@ async function initAuthGate() {
 /* ---------- SharePoint Folder Integration ---------- */
 const spState = {
   config: {
-    siteUrl: '',
+    siteUrl: 'https://sitel.sharepoint.com/sites/RomaniaWFME',
     folderPath: '/Samsung/WFM/Attendance WFM/2026/12 Dec',
     filePattern: 'Samsung Attendance *.xlsm',
     checkInterval: 'hourly',
@@ -2190,7 +2190,7 @@ function renderSharePointImports() {
 
 function populateSharePointForm() {
   const c = spState.config || {};
-  if ($('#sp-site-url')) $('#sp-site-url').value = c.siteUrl || '';
+  if ($('#sp-site-url')) $('#sp-site-url').value = c.siteUrl || 'https://sitel.sharepoint.com/sites/RomaniaWFME';
   if ($('#sp-folder-path')) $('#sp-folder-path').value = c.folderPath || '/Samsung/WFM/Attendance WFM/2026/12 Dec';
   if ($('#sp-file-pattern')) $('#sp-file-pattern').value = c.filePattern || 'Samsung Attendance *.xlsm';
   if ($('#sp-check-interval')) $('#sp-check-interval').value = c.checkInterval || 'hourly';

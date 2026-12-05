@@ -43,7 +43,8 @@ function Sync-LatestFile {
   }
 
   $last = Get-LastSyncedState
-  if ($Watch -and $last -and $last.fileName -eq $latest.Name -and $last.ticks -eq $latest.LastWriteTimeUtc.Ticks) {
+  if ($last -and $last.fileName -eq $latest.Name -and $last.ticks -eq $latest.LastWriteTimeUtc.Ticks) {
+    Write-Host "Already synced: $($latest.Name)"
     return
   }
 
