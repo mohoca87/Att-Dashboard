@@ -26,14 +26,24 @@ function matchesPattern(fileName, pattern = '*.xlsx') {
   return regex.test(name);
 }
 
-function buildFolderChildrenUrl(hostname, sitePath, folderPath) {
-  const siteSegment = sitePath === '/' ? `${hostname}:` : `${hostname}:${sitePath}:`;
+async function resolveSiteId(hostname, sitePath, token) {
+  const siteUrl = sitePath === '/'
+    ? `https://graph.microsoft.com/v1.0/sites/${hostname}`
+    : `https://graph.microsoft.com/v1.0/sites/${hostname}:${sitePath}`;
+  const siteData = await graphFetchJson(siteUrl, token);
+  if (!siteData.id) {
+    throw new Error(`Could not resolve SharePoint site ID for ${hostname}${sitePath}`);
+  }
+  return siteData.id;
+}
+
+function buildFolderChildrenUrl(siteId, folderPath) {
   const cleanFolder = String(folderPath || '/').trim().replace(/^\/+|\/+$/g, '');
   if (!cleanFolder) {
-    return `https://graph.microsoft.com/v1.0/sites/${siteSegment}/drive/root/children?$top=100`;
+    return `https://graph.microsoft.com/v1.0/sites/${encodeURIComponent(siteId)}/drive/root/children?$top=100`;
   }
   const encodedPath = cleanFolder.split('/').map(encodeURIComponent).join('/');
-  return `https://graph.microsoft.com/v1.0/sites/${siteSegment}/drive/root:/${encodedPath}:/children?$top=100`;
+  return `https://graph.microsoft.com/v1.0/sites/${encodeURIComponent(siteId)}/drive/root:/${encodedPath}:/children?$top=100`;
 }
 
 async function graphFetchJson(url, token) {
@@ -58,7 +68,8 @@ async function listMatchingSharePointFiles({ siteUrl, folderPath = '/', filePatt
   }
 
   const { hostname, sitePath } = parseSharePointSiteUrl(siteUrl);
-  const url = buildFolderChildrenUrl(hostname, sitePath, folderPath);
+  const siteId = await resolveSiteId(hostname, sitePath, token);
+  const url = buildFolderChildrenUrl(siteId, folderPath);
   const data = await graphFetchJson(url, token);
 
   const items = Array.isArray(data.value) ? data.value : [];
@@ -104,8 +115,8 @@ async function downloadLatestSharePointFile({ siteUrl, folderPath, filePattern, 
     buffer = Buffer.from(await fileRes.arrayBuffer());
   } else {
     const { hostname, sitePath } = parseSharePointSiteUrl(siteUrl);
-    const siteSegment = sitePath === '/' ? `${hostname}:` : `${hostname}:${sitePath}:`;
-    const contentUrl = `https://graph.microsoft.com/v1.0/sites/${siteSegment}/drive/items/${encodeURIComponent(latest.id)}/content`;
+    const siteId = await resolveSiteId(hostname, sitePath, token);
+    const contentUrl = `https://graph.microsoft.com/v1.0/sites/${encodeURIComponent(siteId)}/drive/items/${encodeURIComponent(latest.id)}/content`;
     const fileRes = await fetch(contentUrl, {
       headers: { Authorization: `Bearer ${token}` }
     });
