@@ -2147,8 +2147,8 @@ async function initAuthGate() {
 const spState = {
   config: {
     siteUrl: '',
-    folderPath: '',
-    filePattern: 'Attendance_*.xlsx',
+    folderPath: '/Samsung/WFM/Attendance WFM/2026/12 Dec',
+    filePattern: 'Samsung Attendance *.xlsm',
     checkInterval: 'hourly',
     autoImport: true,
     notifyOnFailure: true,
@@ -2191,8 +2191,8 @@ function renderSharePointImports() {
 function populateSharePointForm() {
   const c = spState.config || {};
   if ($('#sp-site-url')) $('#sp-site-url').value = c.siteUrl || '';
-  if ($('#sp-folder-path')) $('#sp-folder-path').value = c.folderPath || '';
-  if ($('#sp-file-pattern')) $('#sp-file-pattern').value = c.filePattern || 'Attendance_*.xlsx';
+  if ($('#sp-folder-path')) $('#sp-folder-path').value = c.folderPath || '/Samsung/WFM/Attendance WFM/2026/12 Dec';
+  if ($('#sp-file-pattern')) $('#sp-file-pattern').value = c.filePattern || 'Samsung Attendance *.xlsm';
   if ($('#sp-check-interval')) $('#sp-check-interval').value = c.checkInterval || 'hourly';
   if ($('#sp-auto-import')) $('#sp-auto-import').checked = c.autoImport !== false;
   if ($('#sp-notify-failure')) $('#sp-notify-failure').checked = c.notifyOnFailure !== false;
