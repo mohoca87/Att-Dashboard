@@ -1854,6 +1854,7 @@ function applyUserPermissions(user) {
     if ($('#sidebar-avatar')) $('#sidebar-avatar').textContent = 'AD';
     if ($('#sidebar-user-name')) $('#sidebar-user-name').textContent = 'Admin (No Login)';
     $('#nav-access-btn')?.classList.remove('hidden');
+    $('#nav-sharepoint-btn')?.classList.remove('hidden');
     $('#warnings-bell-btn')?.classList.remove('hidden');
     $('#tl-logout-btn')?.classList.add('hidden');
     return;
@@ -1863,6 +1864,7 @@ function applyUserPermissions(user) {
   if ($('#sidebar-avatar')) $('#sidebar-avatar').textContent = (user.displayName || user.username).slice(0, 2).toUpperCase();
   if ($('#sidebar-user-name')) $('#sidebar-user-name').textContent = `${user.displayName || user.username} (TL)`;
   $('#nav-access-btn')?.classList.add('hidden');
+  $('#nav-sharepoint-btn')?.classList.add('hidden');
   $('#warnings-panel')?.classList.add('hidden');
   $('#warnings-bell-btn')?.classList.add('hidden');
   $('#tl-logout-btn')?.classList.remove('hidden');
@@ -2141,12 +2143,234 @@ async function initAuthGate() {
   await loadLatestWorkbook();
 }
 
+/* ---------- SharePoint Folder Integration ---------- */
+const spState = {
+  config: {
+    siteUrl: '',
+    folderPath: '',
+    filePattern: 'Attendance_*.xlsx',
+    checkInterval: 'hourly',
+    autoImport: true,
+    notifyOnFailure: true,
+    graphToken: '',
+    connected: false
+  },
+  imports: [],
+  timerId: null
+};
+
+function updateSharePointPill() {
+  const pill = $('#sp-conn-pill');
+  if (!pill) return;
+  const connected = Boolean(spState.config?.connected);
+  pill.textContent = connected ? '● Connected' : '● Disconnected';
+  pill.className = `sp-status-pill ${connected ? 'connected' : 'disconnected'}`;
+}
+
+function renderSharePointImports() {
+  const tbody = $('#sp-imports-tbody');
+  if (!tbody) return;
+  if (!spState.imports.length) {
+    tbody.innerHTML = '<tr><td colspan="3" class="muted" style="text-align:center;">No SharePoint imports yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = spState.imports.map((item) => {
+    const dt = item.importedAt
+      ? new Date(item.importedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '—';
+    const isOk = item.status === 'Success';
+    return `
+      <tr>
+        <td><strong>${escapeHtml(item.fileName)}</strong></td>
+        <td class="muted">${escapeHtml(dt)}</td>
+        <td><span class="badge ${isOk ? 'bg-green' : 'bg-red'}" title="${escapeHtml(item.error || '')}">${escapeHtml(item.status)}</span></td>
+      </tr>`;
+  }).join('');
+}
+
+function populateSharePointForm() {
+  const c = spState.config || {};
+  if ($('#sp-site-url')) $('#sp-site-url').value = c.siteUrl || '';
+  if ($('#sp-folder-path')) $('#sp-folder-path').value = c.folderPath || '';
+  if ($('#sp-file-pattern')) $('#sp-file-pattern').value = c.filePattern || 'Attendance_*.xlsx';
+  if ($('#sp-check-interval')) $('#sp-check-interval').value = c.checkInterval || 'hourly';
+  if ($('#sp-auto-import')) $('#sp-auto-import').checked = c.autoImport !== false;
+  if ($('#sp-notify-failure')) $('#sp-notify-failure').checked = c.notifyOnFailure !== false;
+  if ($('#sp-graph-token')) $('#sp-graph-token').value = c.graphToken || '';
+  if ($('#sp-webhook-endpoint')) {
+    $('#sp-webhook-endpoint').textContent = `${window.location.origin}/api/sharepoint/webhook-import`;
+  }
+  updateSharePointPill();
+  renderSharePointImports();
+}
+
+function readSharePointForm() {
+  return {
+    ...spState.config,
+    siteUrl: $('#sp-site-url')?.value.trim() || '',
+    folderPath: $('#sp-folder-path')?.value.trim() || '/',
+    filePattern: $('#sp-file-pattern')?.value.trim() || '*.xlsx',
+    checkInterval: $('#sp-check-interval')?.value || 'hourly',
+    autoImport: Boolean($('#sp-auto-import')?.checked),
+    notifyOnFailure: Boolean($('#sp-notify-failure')?.checked),
+    graphToken: $('#sp-graph-token')?.value.trim() || ''
+  };
+}
+
+async function loadSharePointState() {
+  try {
+    const local = JSON.parse(localStorage.getItem('sei-sharepoint-config') || 'null');
+    if (local) spState.config = { ...spState.config, ...local };
+  } catch (e) { /* ignore */ }
+  try {
+    const res = await fetch('/api/sharepoint/state');
+    if (res.ok) {
+      const data = await res.json();
+      if (data.config) spState.config = { ...spState.config, ...data.config };
+      if (Array.isArray(data.imports)) spState.imports = data.imports;
+    }
+  } catch (e) { /* ignore */ }
+  scheduleSharePointAutoCheck();
+}
+
+function scheduleSharePointAutoCheck() {
+  if (spState.timerId) {
+    clearInterval(spState.timerId);
+    spState.timerId = null;
+  }
+  if (state.currentUser) return; // Only Admin runs background SharePoint checks
+  if (!spState.config.connected || !spState.config.autoImport) return;
+  const intervalMap = { '15m': 15 * 60 * 1000, hourly: 60 * 60 * 1000, '6h': 6 * 60 * 60 * 1000, daily: 24 * 60 * 60 * 1000 };
+  const ms = intervalMap[spState.config.checkInterval];
+  if (!ms) return;
+  spState.timerId = setInterval(() => {
+    runSharePointImport(true);
+  }, ms);
+}
+
+async function runSharePointImport(silent = false) {
+  const statusEl = $('#sp-test-status');
+  if (!silent && statusEl) statusEl.textContent = 'Importing latest file...';
+  try {
+    const cfg = silent ? spState.config : readSharePointForm();
+    const res = await apiFetch('/api/sharepoint/import', {
+      method: 'POST',
+      body: JSON.stringify({ config: cfg })
+    });
+    if (Array.isArray(res.imports)) spState.imports = res.imports;
+    spState.config.connected = true;
+    localStorage.setItem('sei-sharepoint-config', JSON.stringify(spState.config));
+
+    state.uploadId = res.uploadId;
+    state.fileName = res.fileName || '';
+    state.records = res.records || [];
+    state.lobs = res.lobs || [];
+    state.tls = res.tls || [];
+    state.reportDate = res.reportDate || '—';
+
+    if ($('#file-name-display')) $('#file-name-display').textContent = state.fileName;
+    if ($('#reportDateValue')) $('#reportDateValue').textContent = state.reportDate;
+    loadDismissals(`${state.fileName}::${state.reportDate}`);
+    renderWarnings(res.warnings || []);
+    renderLobs();
+    renderTls();
+    renderTeamsDirectories();
+    await analyzeWorkbook();
+
+    renderSharePointImports();
+    updateSharePointPill();
+    logActivity(`Imported from SharePoint: ${state.fileName}`);
+    if (!silent && statusEl) statusEl.textContent = `✓ Imported ${state.fileName}`;
+  } catch (err) {
+    await loadSharePointState();
+    renderSharePointImports();
+    if (!silent && statusEl) statusEl.textContent = `✕ ${err.message}`;
+  }
+}
+
+function initSharePointEvents() {
+  $('#nav-sharepoint-btn')?.addEventListener('click', async () => {
+    $('#sidebar')?.classList.remove('open');
+    await loadSharePointState();
+    populateSharePointForm();
+    if ($('#sp-test-status')) $('#sp-test-status').textContent = '';
+    $('#sharepoint-modal')?.classList.remove('hidden');
+  });
+
+  $('#sp-modal-close')?.addEventListener('click', () => $('#sharepoint-modal')?.classList.add('hidden'));
+
+  $('#sp-test-btn')?.addEventListener('click', async () => {
+    const cfg = readSharePointForm();
+    const statusEl = $('#sp-test-status');
+    if (statusEl) statusEl.textContent = 'Testing connection...';
+    try {
+      const res = await apiFetch('/api/sharepoint/test', {
+        method: 'POST',
+        body: JSON.stringify(cfg)
+      });
+      spState.config = { ...cfg, connected: true };
+      updateSharePointPill();
+      if (statusEl) {
+        statusEl.style.color = 'var(--green)';
+        statusEl.textContent = `✓ Connection OK, ${res.filesFound} file(s) found`;
+      }
+    } catch (err) {
+      spState.config.connected = false;
+      updateSharePointPill();
+      if (statusEl) {
+        statusEl.style.color = 'var(--red)';
+        statusEl.textContent = `✕ ${err.message}`;
+      }
+    }
+  });
+
+  $('#sp-import-btn')?.addEventListener('click', () => runSharePointImport(false));
+
+  $('#sp-save-btn')?.addEventListener('click', async () => {
+    const cfg = readSharePointForm();
+    const statusEl = $('#sp-test-status');
+    try {
+      const res = await apiFetch('/api/sharepoint/save', {
+        method: 'POST',
+        body: JSON.stringify({ config: cfg })
+      });
+      spState.config = res.config || cfg;
+      localStorage.setItem('sei-sharepoint-config', JSON.stringify(spState.config));
+      scheduleSharePointAutoCheck();
+      updateSharePointPill();
+      logActivity('Saved SharePoint folder settings');
+      if (statusEl) {
+        statusEl.style.color = 'var(--green)';
+        statusEl.textContent = '✓ Settings saved';
+      }
+    } catch (err) {
+      if (statusEl) {
+        statusEl.style.color = 'var(--red)';
+        statusEl.textContent = `✕ ${err.message}`;
+      }
+    }
+  });
+
+  $('#sp-disconnect-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/sharepoint/disconnect', { method: 'POST' });
+      spState.config = res.config || { ...spState.config, connected: false, autoImport: false, graphToken: '' };
+      localStorage.setItem('sei-sharepoint-config', JSON.stringify(spState.config));
+      scheduleSharePointAutoCheck();
+      populateSharePointForm();
+      if ($('#sp-test-status')) $('#sp-test-status').textContent = 'Disconnected.';
+    } catch (err) { /* ignore */ }
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initTabs();
   initEvents();
   loadTeamsConfig();
   initTeamsEvents();
+  loadSharePointState();
+  initSharePointEvents();
   initAuthGate();
   renderLobs();
   renderTls();

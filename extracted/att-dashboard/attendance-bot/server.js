@@ -24,8 +24,14 @@ const {
   loadUsers,
   saveUsers,
   loadLatestUpload,
-  saveLatestUpload
+  saveLatestUpload,
+  loadSharePointState,
+  saveSharePointState
 } = require('./services/cloudStore');
+const {
+  testSharePointConnection,
+  downloadLatestSharePointFile
+} = require('./services/sharepointConnector');
 
 const app = express();
 
@@ -477,6 +483,135 @@ app.post('/api/auth/hash-users', async (req, res) => {
     const bundle = buildHashedUsersBundle(users);
     await saveUsers(bundle.users);
     return res.json({ ok: true, ...bundle });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/sharepoint/state', async (req, res) => {
+  try {
+    const sp = await loadSharePointState();
+    return res.json({ ok: true, config: sp.config || null, imports: sp.imports || [] });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/sharepoint/save', async (req, res) => {
+  try {
+    const sp = await loadSharePointState();
+    const incoming = req.body?.config || {};
+    const nextConfig = {
+      siteUrl: String(incoming.siteUrl || '').trim(),
+      folderPath: String(incoming.folderPath || '/').trim(),
+      filePattern: String(incoming.filePattern || '*.xlsx').trim(),
+      checkInterval: String(incoming.checkInterval || 'hourly'),
+      autoImport: Boolean(incoming.autoImport),
+      notifyOnFailure: Boolean(incoming.notifyOnFailure),
+      graphToken: String(incoming.graphToken || '').trim(),
+      connected: Boolean(incoming.connected)
+    };
+    const nextState = { config: nextConfig, imports: sp.imports || [] };
+    await saveSharePointState(nextState);
+    return res.json({ ok: true, ...nextState });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/sharepoint/disconnect', async (req, res) => {
+  try {
+    const sp = await loadSharePointState();
+    const nextConfig = sp.config ? { ...sp.config, connected: false, autoImport: false, graphToken: '' } : null;
+    const nextState = { config: nextConfig, imports: sp.imports || [] };
+    await saveSharePointState(nextState);
+    return res.json({ ok: true, ...nextState });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/sharepoint/test', async (req, res) => {
+  try {
+    const { siteUrl = '', folderPath = '/', filePattern = '*.xlsx', graphToken = '' } = req.body || {};
+    const result = await testSharePointConnection({ siteUrl, folderPath, filePattern, graphToken });
+    return res.json(result);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+async function processSharePointBuffer(fileName, buffer) {
+  const parsed = parseWorkbook(buffer);
+  const lobs = getUniqueLobs(parsed.records);
+  const tls = getUniqueTls(parsed.records);
+  const analysis = analyzeAttendance(parsed.records, [], []);
+  const uploadId = saveSession({
+    fileName,
+    records: parsed.records,
+    sheets: parsed.sheets,
+    availableSheets: parsed.availableSheets,
+    missingSheets: parsed.missingSheets,
+    ignoredSheets: parsed.ignoredSheets,
+    warnings: parsed.warnings,
+    reportDate: parsed.reportDate
+  });
+
+  const latestPayload = {
+    uploadId,
+    fileName,
+    reportDate: parsed.reportDate,
+    availableSheets: parsed.availableSheets,
+    missingSheets: parsed.missingSheets,
+    ignoredSheets: parsed.ignoredSheets,
+    warnings: parsed.warnings,
+    lobs,
+    tls,
+    records: parsed.records
+  };
+  await saveLatestUpload(latestPayload);
+
+  const sp = await loadSharePointState();
+  const nextImports = [
+    { fileName, importedAt: new Date().toISOString(), status: 'Success' },
+    ...(sp.imports || [])
+  ].slice(0, 20);
+  await saveSharePointState({ config: sp.config, imports: nextImports });
+
+  return { ...latestPayload, summary: analysis.summary, imports: nextImports };
+}
+
+app.post('/api/sharepoint/import', async (req, res) => {
+  const sp = await loadSharePointState();
+  const cfg = req.body?.config || sp.config || {};
+  try {
+    const downloaded = await downloadLatestSharePointFile({
+      siteUrl: cfg.siteUrl,
+      folderPath: cfg.folderPath,
+      filePattern: cfg.filePattern,
+      graphToken: cfg.graphToken
+    });
+    const result = await processSharePointBuffer(downloaded.fileName, downloaded.buffer);
+    return res.json({ ok: true, ...result });
+  } catch (error) {
+    const nextImports = [
+      { fileName: cfg.filePattern || 'SharePoint Import', importedAt: new Date().toISOString(), status: 'Failed', error: error.message },
+      ...(sp.imports || [])
+    ].slice(0, 20);
+    await saveSharePointState({ config: sp.config, imports: nextImports }).catch(() => {});
+    return res.status(400).json({ error: error.message, imports: nextImports });
+  }
+});
+
+app.post('/api/sharepoint/webhook-import', async (req, res) => {
+  try {
+    const { fileName = 'SharePoint_Attendance.xlsx', fileBase64 = '' } = req.body || {};
+    if (!fileBase64) {
+      return res.status(400).json({ error: 'fileBase64 is required.' });
+    }
+    const buffer = Buffer.from(fileBase64, 'base64');
+    const result = await processSharePointBuffer(fileName, buffer);
+    return res.json({ ok: true, fileName: result.fileName, recordsCount: result.records.length });
   } catch (error) {
     return res.status(400).json({ error: error.message });
   }

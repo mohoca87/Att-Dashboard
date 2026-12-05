@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Attendance Feedback — Workforce Overview</title>
-    <link rel="stylesheet" href="styles.css?v=11" />
+    <link rel="stylesheet" href="styles.css?v=13" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -60,6 +60,10 @@
           <button type="button" class="nav-item" id="nav-teams-btn">
             <span class="nav-icon">🔌</span>
             <span>Teams Integration</span>
+          </button>
+          <button type="button" class="nav-item" id="nav-sharepoint-btn">
+            <span class="nav-icon">📁</span>
+            <span>SharePoint Folder</span>
           </button>
           <button type="button" class="nav-item" id="nav-access-btn">
             <span class="nav-icon">🔐</span>
@@ -707,6 +711,104 @@
       </div>
     </div>
 
-    <script src="app.js?v=12"></script>
+    <!-- SharePoint Folder Integration Modal -->
+    <div id="sharepoint-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sp-modal-title">
+      <div class="modal-card" style="max-width:920px;">
+        <div class="modal-header">
+          <div>
+            <div class="breadcrumb" style="margin-bottom:2px;">Integrations / SharePoint folder</div>
+            <h2 id="sp-modal-title">SharePoint folder</h2>
+          </div>
+          <div class="header-actions">
+            <span class="sp-status-pill disconnected" id="sp-conn-pill">● Disconnected</span>
+            <button type="button" class="btn ghost small" id="sp-modal-close">✕</button>
+          </div>
+        </div>
+
+        <div class="modal-body">
+          <div class="sp-grid">
+            <!-- Left Card: Configuration -->
+            <div class="sp-card">
+              <div class="sp-form-row">
+                <label for="sp-site-url">Site URL</label>
+                <input id="sp-site-url" type="url" class="quick-search-input" placeholder="https://contoso.sharepoint.com/sites/Workforce" />
+              </div>
+              <div class="sp-form-row">
+                <label for="sp-folder-path">Folder path</label>
+                <input id="sp-folder-path" type="text" class="quick-search-input" placeholder="/Workforce/Attendance/Daily" />
+              </div>
+              <div class="sp-form-row">
+                <label for="sp-file-pattern">File name pattern</label>
+                <input id="sp-file-pattern" type="text" class="quick-search-input" value="Attendance_*.xlsx" placeholder="Attendance_*.xlsx" />
+              </div>
+              <div class="sp-form-row">
+                <label for="sp-check-interval">Check for new files</label>
+                <select id="sp-check-interval" class="select-input">
+                  <option value="15m">Every 15 minutes</option>
+                  <option value="hourly" selected>Every hour</option>
+                  <option value="6h">Every 6 hours</option>
+                  <option value="daily">Daily</option>
+                  <option value="manual">Manual only</option>
+                </select>
+              </div>
+              <div class="sp-form-row">
+                <label for="sp-auto-import">Import automatically</label>
+                <label class="switch">
+                  <input type="checkbox" id="sp-auto-import" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="sp-form-row">
+                <label for="sp-notify-failure">Notify on failure</label>
+                <label class="switch">
+                  <input type="checkbox" id="sp-notify-failure" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="sp-form-row">
+                <label for="sp-graph-token">Graph Token</label>
+                <input id="sp-graph-token" type="password" class="quick-search-input" placeholder="Bearer token (or set MS_GRAPH_TOKEN in Vercel)" />
+              </div>
+
+              <div class="teams-row-actions" style="margin-top:8px;">
+                <button type="button" id="sp-test-btn" class="btn secondary small">Test connection</button>
+                <button type="button" id="sp-import-btn" class="btn primary small">⬇ Import Latest Now</button>
+                <span id="sp-test-status" class="muted" style="font-size:12px;"></span>
+              </div>
+
+              <div class="muted" style="font-size:11px;margin-top:6px;">
+                Power Automate push URL: <code id="sp-webhook-endpoint">/api/sharepoint/webhook-import</code>
+              </div>
+            </div>
+
+            <!-- Right Card: Recent Imports -->
+            <div class="sp-card">
+              <h3 class="chart-title" style="margin-bottom:12px;">Recent imports</h3>
+              <div class="table-wrap">
+                <table class="findings-table">
+                  <thead>
+                    <tr>
+                      <th>File name</th>
+                      <th>Imported</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sp-imports-tbody">
+                    <tr><td colspan="3" class="muted" style="text-align:center;">No SharePoint imports yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="sp-disconnect-btn" class="btn danger-outline small">Disconnect</button>
+          <button type="button" id="sp-save-btn" class="btn primary small">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js?v=13"></script>
   </body>
 </html>

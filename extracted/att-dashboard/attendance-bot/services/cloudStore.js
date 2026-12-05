@@ -147,9 +147,36 @@ async function saveLatestUpload(uploadPayload) {
   return { savedToGitHub };
 }
 
+async function loadSharePointState() {
+  try {
+    const gh = await readFromGitHub('sharepoint-state.json');
+    if (gh && gh.parsed) return gh.parsed;
+  } catch (e) { /* fallback */ }
+
+  const localPath = path.join(TMP_DIR, 'sei-sharepoint-state.json');
+  try {
+    if (fs.existsSync(localPath)) {
+      return JSON.parse(fs.readFileSync(localPath, 'utf8'));
+    }
+  } catch (e) { /* ignore */ }
+
+  return { config: null, imports: [] };
+}
+
+async function saveSharePointState(spState) {
+  const localPath = path.join(TMP_DIR, 'sei-sharepoint-state.json');
+  try {
+    fs.writeFileSync(localPath, JSON.stringify(spState), 'utf8');
+  } catch (e) { /* ignore */ }
+
+  await writeToGitHub('sharepoint-state.json', spState, 'Update SharePoint config and import history').catch(() => false);
+}
+
 module.exports = {
   loadUsers,
   saveUsers,
   loadLatestUpload,
-  saveLatestUpload
+  saveLatestUpload,
+  loadSharePointState,
+  saveSharePointState
 };
