@@ -336,7 +336,14 @@
             <select id="teams-mode" class="select-input" style="width:100%;">
               <option value="graph">My Teams Account (Microsoft Graph Direct 1:1 Chat)</option>
               <option value="webhook">Teams Incoming Webhook / Power Automate URL</option>
+              <option value="deeplink">Open in My Teams App (Your Account — No Token / Admin Needed)</option>
             </select>
+          </div>
+
+          <div id="teams-deeplink-fields" class="teams-section hidden">
+            <p class="muted" style="font-size:12px;margin:0;">
+              No token, webhook, or IT admin approval required. Add your Managers' and Team Leaders' <strong>email addresses</strong> below—clicking Send opens your own Teams 1:1 chat with the message already typed in so you can press Enter under your own name.
+            </p>
           </div>
 
           <div id="teams-graph-fields" class="teams-section">
@@ -437,6 +444,22 @@
       </div>
     </div>
 
-    <script src="app.js?v=7"></script>
+    <!-- Deep-Link TL Queue Modal -->
+    <div id="teams-deeplink-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="teams-deeplink-title">
+      <div class="modal-card" style="max-width:600px;">
+        <div class="modal-header">
+          <h2 id="teams-deeplink-title">Open Team Leader Chats in Teams</h2>
+          <button type="button" class="btn ghost small" id="teams-deeplink-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="muted" style="margin:0;font-size:13px;">
+            Click any button below to open your personal Teams 1:1 chat with that Team Leader, pre-filled with your fixed message template.
+          </p>
+          <div id="teams-deeplink-list" class="teams-directory-list" style="max-height:340px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js?v=8"></script>
   </body>
 </html>

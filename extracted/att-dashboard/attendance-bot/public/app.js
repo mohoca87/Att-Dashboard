@@ -956,19 +956,34 @@ function updateTeamsBadge() {
   const badge = $('#teams-status-badge');
   if (!badge) return;
   const configured =
+    teamsConfig.mode === 'deeplink' ||
     (teamsConfig.mode === 'graph' && teamsConfig.graphToken) ||
     (teamsConfig.mode === 'webhook' && teamsConfig.webhookUrl);
   badge.textContent = teamsConfig.connectedLabel
     ? `Teams: ${teamsConfig.connectedLabel}`
-    : configured
-      ? 'Teams: Configured'
-      : 'Teams: Setup';
+    : teamsConfig.mode === 'deeplink'
+      ? 'Teams: My App'
+      : configured
+        ? 'Teams: Configured'
+        : 'Teams: Setup';
 }
 
 function syncTeamsModeFields() {
   const mode = $('#teams-mode')?.value || 'graph';
   $('#teams-graph-fields')?.classList.toggle('hidden', mode !== 'graph');
   $('#teams-webhook-fields')?.classList.toggle('hidden', mode !== 'webhook');
+  $('#teams-deeplink-fields')?.classList.toggle('hidden', mode !== 'deeplink');
+}
+
+function buildTeamsDeepLink(email, message) {
+  return `https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(email)}&message=${encodeURIComponent(message)}`;
+}
+
+function renderClientTlTemplate(template, vars) {
+  return String(template || DEFAULT_TEAMS_TEMPLATE).replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
+    const val = vars[key];
+    return val === undefined || val === null ? '' : String(val);
+  });
 }
 
 function renderTeamsDirectories() {
@@ -1068,6 +1083,7 @@ function initTeamsEvents() {
   $('#teams-open-btn')?.addEventListener('click', openTeamsModal);
   $('#teams-modal-close')?.addEventListener('click', () => $('#teams-modal')?.classList.add('hidden'));
   $('#teams-send-close')?.addEventListener('click', () => $('#teams-send-modal')?.classList.add('hidden'));
+  $('#teams-deeplink-close')?.addEventListener('click', () => $('#teams-deeplink-modal')?.classList.add('hidden'));
   $('#teams-mode')?.addEventListener('change', syncTeamsModeFields);
 
   $('#teams-reset-template')?.addEventListener('click', () => {
@@ -1178,10 +1194,19 @@ function initTeamsEvents() {
     if (feedback) feedback.textContent = `Sending to ${targets.length} recipient(s)...`;
     let sentCount = 0;
     const errors = [];
+    const deepLinks = [];
 
     for (const target of targets) {
       const isWebhook = /^https?:\/\//i.test(target);
       const effectiveMode = isWebhook ? 'webhook' : teamsConfig.mode;
+
+      if (effectiveMode === 'deeplink') {
+        const url = buildTeamsDeepLink(target, message);
+        deepLinks.push({ target, url });
+        sentCount += 1;
+        continue;
+      }
+
       const webhookUrl = isWebhook ? target : teamsConfig.webhookUrl;
       const recipientEmail = !isWebhook ? target : '';
 
@@ -1203,6 +1228,21 @@ function initTeamsEvents() {
       }
     }
 
+    if (deepLinks.length > 0) {
+      window.open(deepLinks[0].url, '_blank', 'noopener');
+      if (feedback) {
+        if (deepLinks.length === 1 && errors.length === 0) {
+          feedback.innerHTML = `✓ Opened Teams chat for <strong>${escapeHtml(deepLinks[0].target)}</strong>. Press Enter in Teams to send!`;
+        } else {
+          const linksHtml = deepLinks.map((d) =>
+            `<a href="${escapeHtml(d.url)}" target="_blank" rel="noopener" class="btn secondary small" style="text-decoration:none;">💬 Open ${escapeHtml(d.target)}</a>`
+          ).join(' ');
+          feedback.innerHTML = `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><span>Click to open each chat:</span>${linksHtml}</div>`;
+        }
+      }
+      return;
+    }
+
     if (errors.length === 0) {
       if (feedback) feedback.textContent = `✓ Sent to ${sentCount}/${targets.length} recipient(s)!`;
       setTimeout(() => $('#teams-send-modal')?.classList.add('hidden'), 1200);
@@ -1217,6 +1257,73 @@ function initTeamsEvents() {
       return;
     }
     readTeamsModalInputs();
+
+    if (teamsConfig.mode === 'deeplink') {
+      const sourceFindings =
+        teamsConfig.autoScope === 'pending'
+          ? (state.analysis?.pendingReview || [])
+          : teamsConfig.autoScope === 'approved'
+            ? (state.analysis?.approvedExceptions || [])
+            : (state.analysis?.findings || []);
+
+      const byTl = new Map();
+      for (const f of sourceFindings) {
+        const tlName = (f.tl || '').trim() || 'Unassigned';
+        if (!byTl.has(tlName)) byTl.set(tlName, []);
+        byTl.get(tlName).push(f);
+      }
+
+      const listEl = $('#teams-deeplink-list');
+      if (!listEl) return;
+      if (!byTl.size) {
+        listEl.innerHTML = '<div class="muted">No findings match the selected Auto-Send scope.</div>';
+      } else {
+        const reportDate = $('#reportDateValue')?.textContent || 'Today';
+        const rows = [];
+        for (const [tlName, tlFindings] of byTl.entries()) {
+          const email = teamsConfig.tlDirectory[tlName] || '';
+          const findingsList = tlFindings.map((f, i) => {
+            const diff = f.diffDisplay ? ` (${f.diffDisplay})` : '';
+            const app = f.approvalStatus ? ` [Approval: ${f.approvalStatus}]` : '';
+            return `${i + 1}. ${f.agentName} — ${f.issue}${diff}${app}\n   Action: ${f.action}`;
+          }).join('\n');
+
+          const msg = renderClientTlTemplate(teamsConfig.tlTemplate, {
+            tl: tlName,
+            count: tlFindings.length,
+            reportDate,
+            findingsList,
+            lob: [...new Set(tlFindings.map((f) => f.lob))].join(', ')
+          });
+
+          const isEmail = email && !/^https?:\/\//i.test(email);
+          const linkHtml = isEmail
+            ? `<a href="${escapeHtml(buildTeamsDeepLink(email, msg))}" target="_blank" rel="noopener" class="btn primary small" style="text-decoration:none;">💬 Open Chat</a>`
+            : `<span class="muted" style="font-size:12px;">Map email in Setup</span>`;
+
+          rows.push(`
+            <div class="teams-dir-row" style="grid-template-columns: 1fr auto auto;">
+              <div>
+                <strong>${escapeHtml(tlName)}</strong>
+                <div class="muted" style="font-size:12px;">${tlFindings.length} item(s) ${email ? `• ${escapeHtml(email)}` : ''}</div>
+              </div>
+              <button type="button" class="btn secondary small deeplink-copy-btn" data-msg="${escapeHtml(msg)}">📋 Copy</button>
+              ${linkHtml}
+            </div>`);
+        }
+        listEl.innerHTML = rows.join('');
+        listEl.querySelectorAll('.deeplink-copy-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            await copyText(btn.dataset.msg || '');
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = '📋 Copy'; }, 1800);
+          });
+        });
+      }
+      $('#teams-deeplink-modal')?.classList.remove('hidden');
+      return;
+    }
+
     const mappedCount = Object.keys(teamsConfig.tlDirectory).length;
     if (teamsConfig.mode === 'graph' && !mappedCount) {
       openTeamsModal();

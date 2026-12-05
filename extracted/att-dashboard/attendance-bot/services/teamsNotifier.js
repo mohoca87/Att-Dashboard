@@ -102,6 +102,14 @@ async function graphRequest(url, token, options = {}) {
 }
 
 async function testTeamsConnection({ mode = 'graph', graphToken = '', webhookUrl = '' }) {
+  if (mode === 'deeplink') {
+    return {
+      ok: true,
+      mode: 'deeplink',
+      account: 'My Teams App (Deep Link)'
+    };
+  }
+
   if (mode === 'webhook') {
     if (!webhookUrl || !/^https:\/\/.+/i.test(webhookUrl.trim())) {
       throw new Error('Please enter a valid HTTPS Teams Webhook / Workflow URL.');
