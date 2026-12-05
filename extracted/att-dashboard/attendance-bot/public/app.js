@@ -82,6 +82,7 @@ function openUploadDetails() {
 }
 
 function setUploadStatus(text) {
+  if (state.currentUser) return; // Upload details banner is Admin-only
   const panel = $('#warnings-panel');
   const status = $('#file-status');
   if (panel) panel.classList.remove('hidden');
@@ -94,6 +95,11 @@ function renderWarnings(warnings = []) {
   const container = $('#warnings');
   const countBadge = $('#warnings-count');
   if (!panel || !container) return;
+  if (state.currentUser) {
+    panel.classList.add('hidden');
+    $('#warnings-bell-btn')?.classList.add('hidden');
+    return;
+  }
   if (countBadge) {
     countBadge.textContent = String(warnings.length);
     countBadge.classList.toggle('hidden', warnings.length === 0);
@@ -1848,6 +1854,7 @@ function applyUserPermissions(user) {
     if ($('#sidebar-avatar')) $('#sidebar-avatar').textContent = 'AD';
     if ($('#sidebar-user-name')) $('#sidebar-user-name').textContent = 'Admin (No Login)';
     $('#nav-access-btn')?.classList.remove('hidden');
+    $('#warnings-bell-btn')?.classList.remove('hidden');
     $('#tl-logout-btn')?.classList.add('hidden');
     return;
   }
@@ -1856,6 +1863,8 @@ function applyUserPermissions(user) {
   if ($('#sidebar-avatar')) $('#sidebar-avatar').textContent = (user.displayName || user.username).slice(0, 2).toUpperCase();
   if ($('#sidebar-user-name')) $('#sidebar-user-name').textContent = `${user.displayName || user.username} (TL)`;
   $('#nav-access-btn')?.classList.add('hidden');
+  $('#warnings-panel')?.classList.add('hidden');
+  $('#warnings-bell-btn')?.classList.add('hidden');
   $('#tl-logout-btn')?.classList.remove('hidden');
 
   $('#section-kpis')?.classList.toggle('hidden', p.viewOverview === false);
@@ -1912,14 +1921,19 @@ function renderAccessUsersList() {
   }
 
   container.innerHTML = accessStore.users.map((u, idx) => {
+    const isActive = u.active !== false;
     const scope = [u.assignedTl ? `TL: ${u.assignedTl}` : 'All TLs', u.assignedLob ? `LOB: ${u.assignedLob}` : 'All LOBs'].join(' • ');
     const enabledPerms = Object.entries(u.permissions || {}).filter(([, v]) => v).map(([k]) => k).join(', ');
     return `
-      <div class="teams-dir-row" style="grid-template-columns: 1fr auto;">
+      <div class="teams-dir-row" style="grid-template-columns: 1fr auto auto auto;">
         <div>
-          <strong>${escapeHtml(u.displayName || u.username)}</strong> <span class="muted">(@${escapeHtml(u.username)})</span>
+          <strong>${escapeHtml(u.displayName || u.username)}</strong>
+          <span class="muted">(@${escapeHtml(u.username)})</span>
+          <span class="badge ${isActive ? 'bg-green' : 'bg-red'}" style="margin-left:6px;">${isActive ? 'Active' : 'Disabled'}</span>
           <div class="muted" style="font-size:11px;">${escapeHtml(scope)} • Perms: ${escapeHtml(enabledPerms || 'none')}</div>
         </div>
+        <button type="button" class="btn secondary small acc-edit-user" data-index="${idx}">✏️ Edit</button>
+        <button type="button" class="btn ghost small acc-toggle-user" data-index="${idx}">${isActive ? 'Disable' : 'Enable'}</button>
         <button type="button" class="btn ghost small acc-delete-user" data-index="${idx}">Delete</button>
       </div>`;
   }).join('');
@@ -1938,10 +1952,25 @@ async function syncHashedUsers(usersList) {
 }
 
 function initAccessControlEvents() {
-  $('#nav-access-btn')?.addEventListener('click', () => {
+  $('#nav-access-btn')?.addEventListener('click', async () => {
     $('#sidebar')?.classList.remove('open');
+    await loadAccessStore();
     renderAccessUsersList();
     $('#access-modal')?.classList.remove('hidden');
+    if (state.records.length > 0) {
+      fetch('/api/latest/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uploadId: state.uploadId,
+          fileName: state.fileName,
+          reportDate: state.reportDate,
+          lobs: state.lobs,
+          tls: state.tls,
+          records: state.records
+        })
+      }).catch(() => {});
+    }
   });
 
   $('#access-modal-close')?.addEventListener('click', () => $('#access-modal')?.classList.add('hidden'));
@@ -1954,8 +1983,9 @@ function initAccessControlEvents() {
     const assignedLob = $('#acc-lob')?.value.trim() || '';
     const statusEl = $('#acc-status');
 
-    if (!username || !password) {
-      if (statusEl) statusEl.textContent = 'Username and password are required.';
+    const existing = accessStore.users.find(u => u.username.toLowerCase() === (username || '').toLowerCase());
+    if (!username || (!password && !existing)) {
+      if (statusEl) statusEl.textContent = 'Username and password are required for new users.';
       return;
     }
 
@@ -1969,14 +1999,18 @@ function initAccessControlEvents() {
       manageTeamsSettings: Boolean($('#perm-manageTeamsSettings')?.checked)
     };
 
-    const updated = [...accessStore.users.filter(u => u.username.toLowerCase() !== username.toLowerCase()), {
+    const userRecord = {
       username,
-      password,
       displayName,
       assignedTl,
       assignedLob,
+      active: existing ? existing.active !== false : true,
       permissions
-    }];
+    };
+    if (password) userRecord.password = password;
+    else if (existing?.passwordHash) userRecord.passwordHash = existing.passwordHash;
+
+    const updated = [...accessStore.users.filter(u => u.username.toLowerCase() !== username.toLowerCase()), userRecord];
 
     if (statusEl) statusEl.textContent = 'Saving...';
     try {
@@ -1984,14 +2018,45 @@ function initAccessControlEvents() {
       $('#acc-username').value = '';
       $('#acc-password').value = '';
       $('#acc-display').value = '';
+      $('#acc-tl').value = '';
+      $('#acc-lob').value = '';
       if (statusEl) statusEl.textContent = `✓ Saved TL user "${username}".`;
-      logActivity(`Created/updated TL user "${username}"`);
+      logActivity(`Saved TL user "${username}"`);
     } catch (err) {
       if (statusEl) statusEl.textContent = `✕ ${err.message}`;
     }
   });
 
   document.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('.acc-edit-user');
+    if (editBtn) {
+      const u = accessStore.users[Number(editBtn.dataset.index)];
+      if (!u) return;
+      if ($('#acc-username')) $('#acc-username').value = u.username || '';
+      if ($('#acc-password')) $('#acc-password').value = '';
+      if ($('#acc-display')) $('#acc-display').value = u.displayName || '';
+      if ($('#acc-tl')) $('#acc-tl').value = u.assignedTl || '';
+      if ($('#acc-lob')) $('#acc-lob').value = u.assignedLob || '';
+      const p = u.permissions || {};
+      if ($('#perm-viewOverview')) $('#perm-viewOverview').checked = p.viewOverview !== false;
+      if ($('#perm-uploadWorkbook')) $('#perm-uploadWorkbook').checked = Boolean(p.uploadWorkbook);
+      if ($('#perm-viewAllTls')) $('#perm-viewAllTls').checked = Boolean(p.viewAllTls);
+      if ($('#perm-exportReports')) $('#perm-exportReports').checked = p.exportReports !== false;
+      if ($('#perm-useAiChat')) $('#perm-useAiChat').checked = p.useAiChat !== false;
+      if ($('#perm-sendTeams')) $('#perm-sendTeams').checked = Boolean(p.sendTeams);
+      if ($('#perm-manageTeamsSettings')) $('#perm-manageTeamsSettings').checked = Boolean(p.manageTeamsSettings);
+      if ($('#acc-status')) $('#acc-status').textContent = `Editing "${u.username}" — update permissions and click Create / Update (leave password blank to keep current).`;
+      return;
+    }
+
+    const toggleBtn = e.target.closest('.acc-toggle-user');
+    if (toggleBtn) {
+      const idx = Number(toggleBtn.dataset.index);
+      const updated = accessStore.users.map((u, i) => i === idx ? { ...u, active: u.active === false } : u);
+      await syncHashedUsers(updated);
+      return;
+    }
+
     const delBtn = e.target.closest('.acc-delete-user');
     if (delBtn) {
       const idx = Number(delBtn.dataset.index);

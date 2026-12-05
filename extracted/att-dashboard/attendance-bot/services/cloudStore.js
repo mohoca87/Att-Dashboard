@@ -30,10 +30,31 @@ async function readFromGitHub(filePath) {
 
   if (!res.ok) return null;
   const data = await res.json();
-  if (!data.content) return null;
 
-  const decoded = Buffer.from(data.content, 'base64').toString('utf8');
-  return { parsed: JSON.parse(decoded), sha: data.sha };
+  if (data.content) {
+    const decoded = Buffer.from(data.content, 'base64').toString('utf8');
+    return { parsed: JSON.parse(decoded), sha: data.sha };
+  }
+
+  // Fallback for files > 1 MB using Git Blobs API
+  if (data.sha) {
+    const blobRes = await fetch(`https://api.github.com/repos/${repo}/git/blobs/${data.sha}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'sei-attendance-bot'
+      }
+    });
+    if (blobRes.ok) {
+      const blobData = await blobRes.json();
+      if (blobData.content) {
+        const decoded = Buffer.from(blobData.content, 'base64').toString('utf8');
+        return { parsed: JSON.parse(decoded), sha: data.sha };
+      }
+    }
+  }
+
+  return null;
 }
 
 async function writeToGitHub(filePath, jsonObj, message) {
@@ -122,7 +143,8 @@ async function saveLatestUpload(uploadPayload) {
     fs.writeFileSync(LOCAL_UPLOAD_FILE, JSON.stringify(uploadPayload), 'utf8');
   } catch (e) { /* ignore */ }
 
-  await writeToGitHub('latest-upload.json', uploadPayload, 'Update latest attendance upload').catch(() => false);
+  const savedToGitHub = await writeToGitHub('latest-upload.json', uploadPayload, 'Update latest attendance upload').catch(() => false);
+  return { savedToGitHub };
 }
 
 module.exports = {

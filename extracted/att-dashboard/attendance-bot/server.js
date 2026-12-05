@@ -124,14 +124,37 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
       records: parsed.records
     };
 
-    await saveLatestUpload(latestPayload);
+    const saveResult = await saveLatestUpload(latestPayload);
 
     return res.json({
       ...latestPayload,
+      cloudSaved: Boolean(saveResult?.savedToGitHub),
       summary: analysis.summary
     });
   } catch (error) {
     return res.status(400).json({ error: error.message });
+  }
+});
+
+app.post('/api/latest/sync', async (req, res) => {
+  try {
+    const { uploadId, fileName, reportDate, availableSheets = [], warnings = [], lobs = [], tls = [], records = [] } = req.body || {};
+    if (!Array.isArray(records) || records.length === 0) {
+      return res.status(400).json({ error: 'No workbook records to sync.' });
+    }
+    const saveResult = await saveLatestUpload({
+      uploadId: uploadId || 'latest',
+      fileName: fileName || 'attendance-report.xlsx',
+      reportDate: reportDate || '',
+      availableSheets,
+      warnings,
+      lobs,
+      tls,
+      records
+    });
+    return res.json({ ok: true, cloudSaved: Boolean(saveResult?.savedToGitHub) });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
   }
 });
 
