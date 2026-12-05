@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Attendance Feedback</title>
-    <link rel="stylesheet" href="styles.css?v=5" />
+    <link rel="stylesheet" href="styles.css?v=6" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -24,9 +24,14 @@
           </p>
         </div>
       </div>
-      <button id="theme-toggle" class="btn icon-btn">
-        <span class="icon">🌙</span> Dark Mode
-      </button>
+      <div class="header-actions">
+        <button id="teams-open-btn" class="btn secondary small" type="button">
+          <span class="icon">💬</span> <span id="teams-status-badge">Teams: Setup</span>
+        </button>
+        <button id="theme-toggle" class="btn icon-btn">
+          <span class="icon">🌙</span> Dark Mode
+        </button>
+      </div>
     </header>
 
     <main>
@@ -99,6 +104,12 @@
             </button>
             <button id="export-csv" class="btn ghost">
               <span class="icon">📄</span> CSV
+            </button>
+            <button id="teams-send-manager-btn" class="btn secondary" type="button">
+              <span class="icon">💬</span> Send to Manager
+            </button>
+            <button id="teams-auto-send-btn" class="btn primary" type="button">
+              <span class="icon">⚡</span> Auto-Send to TLs
             </button>
           </div>
         </div>
@@ -311,6 +322,120 @@
       </section>
     </main>
 
-    <script src="app.js?v=5"></script>
+    <!-- Microsoft Teams Settings & Auto-Send Modal -->
+    <div id="teams-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="teams-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="teams-modal-title">Microsoft Teams Integration</h2>
+          <button type="button" class="btn ghost small" id="teams-modal-close">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="teams-section">
+            <label class="filter-group-label" for="teams-mode">Connection Method</label>
+            <select id="teams-mode" class="select-input" style="width:100%;">
+              <option value="graph">My Teams Account (Microsoft Graph Direct 1:1 Chat)</option>
+              <option value="webhook">Teams Incoming Webhook / Power Automate URL</option>
+            </select>
+          </div>
+
+          <div id="teams-graph-fields" class="teams-section">
+            <label class="filter-group-label" for="teams-graph-token">Microsoft Graph Access Token (Chat.ReadWrite, User.ReadBasic.All)</label>
+            <input id="teams-graph-token" type="password" class="quick-search-input" style="width:100%;" placeholder="Paste your Microsoft Graph Bearer token..." />
+            <p class="muted" style="font-size:12px;margin:6px 0 0;">
+              Tip: You can obtain a quick token from Microsoft Graph Explorer or configure <code>MS_GRAPH_TOKEN</code> on the server.
+            </p>
+          </div>
+
+          <div id="teams-webhook-fields" class="teams-section hidden">
+            <label class="filter-group-label" for="teams-webhook-url">Default Teams Webhook / Power Automate URL</label>
+            <input id="teams-webhook-url" type="url" class="quick-search-input" style="width:100%;" placeholder="https://..." />
+          </div>
+
+          <div class="teams-row-actions">
+            <button type="button" id="teams-test-btn" class="btn secondary small">🔌 Test Connection</button>
+            <span id="teams-conn-status" class="muted" style="font-size:13px;"></span>
+          </div>
+
+          <hr class="modal-divider" />
+
+          <div class="teams-section">
+            <div class="panel-header" style="margin-bottom:8px;">
+              <label class="filter-group-label" style="margin:0;">Fixed Team Leader Message Template</label>
+              <button type="button" id="teams-reset-template" class="btn ghost small">↺ Reset Default</button>
+            </div>
+            <div class="prompt-chips" id="teams-template-vars">
+              <button type="button" class="chip prompt-chip" data-var="{{tl}}">{{tl}}</button>
+              <button type="button" class="chip prompt-chip" data-var="{{count}}">{{count}}</button>
+              <button type="button" class="chip prompt-chip" data-var="{{reportDate}}">{{reportDate}}</button>
+              <button type="button" class="chip prompt-chip" data-var="{{lob}}">{{lob}}</button>
+              <button type="button" class="chip prompt-chip" data-var="{{findingsList}}">{{findingsList}}</button>
+            </div>
+            <textarea id="teams-tl-template" class="teams-textarea" rows="6" placeholder="Write your fixed message template for Team Leaders..."></textarea>
+            <div style="margin-top:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <label class="filter-group-label" for="teams-auto-scope" style="margin:0;">Auto-Send Scope:</label>
+              <select id="teams-auto-scope" class="select-input">
+                <option value="pending">Pending Review Only</option>
+                <option value="all">All Visible Findings</option>
+                <option value="approved">Approved Exceptions Only</option>
+              </select>
+            </div>
+          </div>
+
+          <hr class="modal-divider" />
+
+          <div class="teams-section">
+            <label class="filter-group-label">Managers Directory (Quick Recipients)</label>
+            <div class="teams-add-row">
+              <input id="teams-mgr-name" type="text" class="quick-search-input" placeholder="Manager Name (e.g. Sarah Ahmed)" />
+              <input id="teams-mgr-target" type="text" class="quick-search-input" placeholder="Teams Email or Webhook URL" />
+              <button type="button" id="teams-add-mgr-btn" class="btn secondary small">+ Add</button>
+            </div>
+            <div id="teams-managers-list" class="teams-directory-list"></div>
+          </div>
+
+          <div class="teams-section">
+            <label class="filter-group-label">Team Leaders Directory (Auto-Send Targets)</label>
+            <div id="teams-tl-directory" class="teams-directory-list"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="teams-save-btn" class="btn primary">💾 Save Teams Settings</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Send Direct Teams Message Modal -->
+    <div id="teams-send-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="teams-send-title">
+      <div class="modal-card" style="max-width:560px;">
+        <div class="modal-header">
+          <h2 id="teams-send-title">Send Message to Manager / TL</h2>
+          <button type="button" class="btn ghost small" id="teams-send-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="teams-section">
+            <label class="filter-group-label" for="teams-recipient-select">Select Saved Manager / TL</label>
+            <select id="teams-recipient-select" class="select-input" style="width:100%;">
+              <option value="">-- Choose saved recipient or enter below --</option>
+            </select>
+          </div>
+          <div class="teams-section">
+            <label class="filter-group-label" for="teams-recipient-custom">Or Enter Teams Email / Webhook URL</label>
+            <input id="teams-recipient-custom" type="text" class="quick-search-input" style="width:100%;" placeholder="manager@company.com or https://..." />
+          </div>
+          <div class="teams-section">
+            <label class="filter-group-label" for="teams-direct-message">Message (Editable before sending)</label>
+            <textarea id="teams-direct-message" class="teams-textarea" rows="7"></textarea>
+          </div>
+          <div id="teams-send-feedback" class="muted" style="font-size:13px;"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="teams-send-confirm" class="btn primary">🚀 Send Now</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js?v=6"></script>
   </body>
 </html>

@@ -1,5 +1,8 @@
 const state = {
   uploadId: null,
+  fileName: '',
+  reportDate: '',
+  records: [],
   lobs: [],
   selectedLobs: [],
   tls: [],
@@ -358,7 +361,10 @@ function findingCard(finding) {
       </div>
       ${warnings}
       <div class="action-box"><div class="field-label">Recommended Action</div><div class="field-value">${escapeHtml(finding.action)}</div></div>
-      <button class="btn secondary copy-btn" data-id="${finding.id}">Copy Message</button>
+      <div class="card-actions-row">
+        <button class="btn secondary copy-btn" data-id="${finding.id}">Copy Message</button>
+        <button class="btn secondary teams-card-btn" data-id="${finding.id}">💬 Send to Teams</button>
+      </div>
     </article>`;
 }
 
@@ -571,6 +577,8 @@ async function uploadWorkbook() {
     if (!response.ok) throw new Error(data.error || 'Upload failed.');
 
     state.uploadId = data.uploadId;
+    state.fileName = data.fileName || '';
+    state.records = data.records || [];
     state.lobs = data.lobs || [];
     state.tls = data.tls || [];
     state.selectedLobs = [];
@@ -578,11 +586,13 @@ async function uploadWorkbook() {
     state.selectedCategories = [];
 
     const reportDate = data.reportDate || getReportDate(data.fileName, file);
+    state.reportDate = reportDate;
     loadDismissals(`${data.fileName}::${reportDate}`);
 
     renderWarnings(data.warnings);
     renderLobs();
     renderTls();
+    renderTeamsDirectories();
 
     const dateElement = $('#reportDateValue');
     if (dateElement) dateElement.textContent = reportDate;
@@ -604,7 +614,14 @@ async function analyzeWorkbook() {
   try {
     const data = await apiFetch('/api/analyze', {
       method: 'POST',
-      body: JSON.stringify({ uploadId: state.uploadId, lobs: state.selectedLobs, tls: state.selectedTls })
+      body: JSON.stringify({
+        uploadId: state.uploadId,
+        records: state.records,
+        fileName: state.fileName,
+        reportDate: state.reportDate,
+        lobs: state.selectedLobs,
+        tls: state.selectedTls
+      })
     });
     state.analysis = data.analysis;
     renderSummary();
@@ -626,6 +643,9 @@ async function exportReport(format) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         uploadId: state.uploadId,
+        records: state.records,
+        fileName: state.fileName,
+        reportDate: state.reportDate,
         lobs: state.selectedLobs,
         tls: state.selectedTls,
         format,
@@ -660,7 +680,7 @@ async function askBot(question, targetSelector, isChat = false) {
     return;
   }
   try {
-    const answer = await apiFetch('/api/ask', { method: 'POST', body: JSON.stringify({ uploadId: state.uploadId, question, lobs: state.selectedLobs, tls: state.selectedTls, context: state.chatContext }) });
+    const answer = await apiFetch('/api/ask', { method: 'POST', body: JSON.stringify({ uploadId: state.uploadId, records: state.records, question, lobs: state.selectedLobs, tls: state.selectedTls, context: state.chatContext }) });
     
     if (!isChat) {
       const container = $(targetSelector);
@@ -879,6 +899,332 @@ function initEvents() {
       await copyText(formatFindingForCopy(finding));
       event.target.textContent = 'Copied!';
       setTimeout(() => { event.target.textContent = 'Copy Message'; }, 2000);
+      return;
+    }
+
+    if (event.target.classList.contains('teams-card-btn')) {
+      const id = event.target.dataset.id;
+      const finding = state.cardIndex.get(id);
+      if (!finding) return;
+      openDirectSendModal(findingToText(finding), finding.tl);
+    }
+  });
+}
+
+/* ---------- Microsoft Teams Integration ---------- */
+const DEFAULT_TEAMS_TEMPLATE = `Hi {{tl}},
+
+Here is the attendance summary for your team ({{reportDate}}):
+Total exceptions requiring attention: {{count}}
+
+{{findingsList}}
+
+Please review and confirm approval/action in WFM.`;
+
+const teamsConfig = {
+  mode: 'graph',
+  graphToken: '',
+  webhookUrl: '',
+  autoScope: 'pending',
+  tlTemplate: DEFAULT_TEAMS_TEMPLATE,
+  managers: [],
+  tlDirectory: {},
+  connectedLabel: ''
+};
+
+function loadTeamsConfig() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('sei-teams-config') || '{}');
+    if (raw && typeof raw === 'object') {
+      Object.assign(teamsConfig, raw);
+      if (!teamsConfig.tlTemplate) teamsConfig.tlTemplate = DEFAULT_TEAMS_TEMPLATE;
+      if (!Array.isArray(teamsConfig.managers)) teamsConfig.managers = [];
+      if (!teamsConfig.tlDirectory || typeof teamsConfig.tlDirectory !== 'object') teamsConfig.tlDirectory = {};
+    }
+  } catch (e) { /* ignore */ }
+  updateTeamsBadge();
+}
+
+function saveTeamsConfig() {
+  try {
+    localStorage.setItem('sei-teams-config', JSON.stringify(teamsConfig));
+  } catch (e) { /* ignore */ }
+  updateTeamsBadge();
+}
+
+function updateTeamsBadge() {
+  const badge = $('#teams-status-badge');
+  if (!badge) return;
+  const configured =
+    (teamsConfig.mode === 'graph' && teamsConfig.graphToken) ||
+    (teamsConfig.mode === 'webhook' && teamsConfig.webhookUrl);
+  badge.textContent = teamsConfig.connectedLabel
+    ? `Teams: ${teamsConfig.connectedLabel}`
+    : configured
+      ? 'Teams: Configured'
+      : 'Teams: Setup';
+}
+
+function syncTeamsModeFields() {
+  const mode = $('#teams-mode')?.value || 'graph';
+  $('#teams-graph-fields')?.classList.toggle('hidden', mode !== 'graph');
+  $('#teams-webhook-fields')?.classList.toggle('hidden', mode !== 'webhook');
+}
+
+function renderTeamsDirectories() {
+  const mgrList = $('#teams-managers-list');
+  if (mgrList) {
+    if (!teamsConfig.managers.length) {
+      mgrList.innerHTML = '<div class="muted" style="font-size:12px;">No managers added yet. Add a manager above for 1-click messaging.</div>';
+    } else {
+      mgrList.innerHTML = teamsConfig.managers.map((m, idx) => `
+        <div class="teams-dir-row">
+          <strong>${escapeHtml(m.name)}</strong>
+          <span class="muted" style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.target)}</span>
+          <button type="button" class="btn ghost small teams-remove-mgr" data-index="${idx}">Remove</button>
+        </div>`).join('');
+    }
+  }
+
+  const tlDir = $('#teams-tl-directory');
+  if (tlDir) {
+    const tls = state.tls.length ? state.tls : Object.keys(teamsConfig.tlDirectory);
+    if (!tls.length) {
+      tlDir.innerHTML = '<div class="muted" style="font-size:12px;">Upload an attendance workbook to auto-list Team Leaders here.</div>';
+    } else {
+      tlDir.innerHTML = tls.map((tl) => `
+        <div class="teams-dir-row">
+          <span>${escapeHtml(tl)}</span>
+          <input type="text" class="quick-search-input teams-tl-input" data-tl="${escapeHtml(tl)}"
+            value="${escapeHtml(teamsConfig.tlDirectory[tl] || '')}"
+            placeholder="TL Teams email or Webhook URL" />
+          <span class="muted" style="font-size:11px;">${teamsConfig.tlDirectory[tl] ? '✓ Mapped' : 'Unmapped'}</span>
+        </div>`).join('');
+    }
+  }
+}
+
+function openTeamsModal() {
+  if ($('#teams-mode')) $('#teams-mode').value = teamsConfig.mode || 'graph';
+  if ($('#teams-graph-token')) $('#teams-graph-token').value = teamsConfig.graphToken || '';
+  if ($('#teams-webhook-url')) $('#teams-webhook-url').value = teamsConfig.webhookUrl || '';
+  if ($('#teams-tl-template')) $('#teams-tl-template').value = teamsConfig.tlTemplate || DEFAULT_TEAMS_TEMPLATE;
+  if ($('#teams-auto-scope')) $('#teams-auto-scope').value = teamsConfig.autoScope || 'pending';
+  syncTeamsModeFields();
+  renderTeamsDirectories();
+  $('#teams-modal')?.classList.remove('hidden');
+}
+
+function readTeamsModalInputs() {
+  teamsConfig.mode = $('#teams-mode')?.value || 'graph';
+  teamsConfig.graphToken = $('#teams-graph-token')?.value.trim() || '';
+  teamsConfig.webhookUrl = $('#teams-webhook-url')?.value.trim() || '';
+  teamsConfig.tlTemplate = $('#teams-tl-template')?.value || DEFAULT_TEAMS_TEMPLATE;
+  teamsConfig.autoScope = $('#teams-auto-scope')?.value || 'pending';
+  document.querySelectorAll('.teams-tl-input').forEach((input) => {
+    const tl = input.dataset.tl;
+    const val = input.value.trim();
+    if (tl) {
+      if (val) teamsConfig.tlDirectory[tl] = val;
+      else delete teamsConfig.tlDirectory[tl];
+    }
+  });
+}
+
+function openDirectSendModal(prefillMessage, preselectTl = '') {
+  const select = $('#teams-recipient-select');
+  if (select) {
+    const options = ['<option value="">-- Choose saved Manager or TL --</option>'];
+    for (const m of teamsConfig.managers) {
+      options.push(`<option value="${escapeHtml(m.target)}">Manager: ${escapeHtml(m.name)} (${escapeHtml(m.target)})</option>`);
+    }
+    for (const [tl, target] of Object.entries(teamsConfig.tlDirectory)) {
+      if (target) {
+        const selected = preselectTl && tl === preselectTl ? 'selected' : '';
+        options.push(`<option value="${escapeHtml(target)}" ${selected}>TL: ${escapeHtml(tl)} (${escapeHtml(target)})</option>`);
+      }
+    }
+    select.innerHTML = options.join('');
+    if (preselectTl && teamsConfig.tlDirectory[preselectTl]) {
+      $('#teams-recipient-custom').value = teamsConfig.tlDirectory[preselectTl];
+    } else {
+      $('#teams-recipient-custom').value = '';
+    }
+  }
+  if ($('#teams-direct-message')) $('#teams-direct-message').value = prefillMessage || '';
+  if ($('#teams-send-feedback')) $('#teams-send-feedback').textContent = '';
+  $('#teams-send-modal')?.classList.remove('hidden');
+}
+
+function initTeamsEvents() {
+  $('#teams-open-btn')?.addEventListener('click', openTeamsModal);
+  $('#teams-modal-close')?.addEventListener('click', () => $('#teams-modal')?.classList.add('hidden'));
+  $('#teams-send-close')?.addEventListener('click', () => $('#teams-send-modal')?.classList.add('hidden'));
+  $('#teams-mode')?.addEventListener('change', syncTeamsModeFields);
+
+  $('#teams-reset-template')?.addEventListener('click', () => {
+    if ($('#teams-tl-template')) $('#teams-tl-template').value = DEFAULT_TEAMS_TEMPLATE;
+  });
+
+  document.querySelectorAll('#teams-template-vars .prompt-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const ta = $('#teams-tl-template');
+      if (!ta) return;
+      const token = chip.dataset.var || '';
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+      ta.focus();
+    });
+  });
+
+  $('#teams-add-mgr-btn')?.addEventListener('click', () => {
+    const name = $('#teams-mgr-name')?.value.trim();
+    const target = $('#teams-mgr-target')?.value.trim();
+    if (!name || !target) return;
+    teamsConfig.managers.push({ name, target });
+    $('#teams-mgr-name').value = '';
+    $('#teams-mgr-target').value = '';
+    saveTeamsConfig();
+    renderTeamsDirectories();
+  });
+
+  document.addEventListener('click', (e) => {
+    const removeBtn = e.target.closest('.teams-remove-mgr');
+    if (removeBtn) {
+      const idx = Number(removeBtn.dataset.index);
+      teamsConfig.managers.splice(idx, 1);
+      saveTeamsConfig();
+      renderTeamsDirectories();
+    }
+  });
+
+  $('#teams-test-btn')?.addEventListener('click', async () => {
+    readTeamsModalInputs();
+    const statusEl = $('#teams-conn-status');
+    if (statusEl) statusEl.textContent = 'Testing connection...';
+    try {
+      const res = await apiFetch('/api/teams/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: teamsConfig.mode,
+          graphToken: teamsConfig.graphToken,
+          webhookUrl: teamsConfig.webhookUrl
+        })
+      });
+      teamsConfig.connectedLabel = res.account || 'Connected';
+      saveTeamsConfig();
+      if (statusEl) statusEl.textContent = `✓ Connected: ${teamsConfig.connectedLabel}`;
+    } catch (err) {
+      teamsConfig.connectedLabel = '';
+      saveTeamsConfig();
+      if (statusEl) statusEl.textContent = `✕ ${err.message}`;
+    }
+  });
+
+  $('#teams-save-btn')?.addEventListener('click', () => {
+    readTeamsModalInputs();
+    saveTeamsConfig();
+    renderTeamsDirectories();
+    $('#teams-modal')?.classList.add('hidden');
+    $('#copy-status').textContent = 'Microsoft Teams settings saved.';
+    setTimeout(() => { $('#copy-status').textContent = ''; }, 3000);
+  });
+
+  $('#teams-recipient-select')?.addEventListener('change', (e) => {
+    if (e.target.value && $('#teams-recipient-custom')) {
+      $('#teams-recipient-custom').value = e.target.value;
+    }
+  });
+
+  $('#teams-send-manager-btn')?.addEventListener('click', () => {
+    const findings = getCurrentFindings();
+    if (!findings.length) {
+      $('#copy-status').textContent = 'No visible findings to send.';
+      return;
+    }
+    const text = findings.slice(0, 15).map(findingToText).join('\n\n---\n\n');
+    const suffix = findings.length > 15 ? `\n\n...and ${findings.length - 15} more finding(s).` : '';
+    openDirectSendModal(text + suffix);
+  });
+
+  $('#teams-send-confirm')?.addEventListener('click', async () => {
+    const target = $('#teams-recipient-custom')?.value.trim() || '';
+    const message = $('#teams-direct-message')?.value.trim() || '';
+    const feedback = $('#teams-send-feedback');
+    if (!message) { if (feedback) feedback.textContent = 'Message cannot be empty.'; return; }
+
+    const isWebhook = /^https?:\/\//i.test(target);
+    const effectiveMode = isWebhook ? 'webhook' : teamsConfig.mode;
+    const webhookUrl = isWebhook ? target : teamsConfig.webhookUrl;
+    const recipientEmail = !isWebhook ? target : '';
+
+    if (effectiveMode === 'graph' && !recipientEmail) {
+      if (feedback) feedback.textContent = 'Please select a Manager/TL or enter their Teams email.';
+      return;
+    }
+    if (effectiveMode === 'webhook' && !webhookUrl) {
+      if (feedback) feedback.textContent = 'Please provide a Teams Webhook URL.';
+      return;
+    }
+
+    if (feedback) feedback.textContent = 'Sending via Microsoft Teams...';
+    try {
+      const res = await apiFetch('/api/teams/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: effectiveMode,
+          graphToken: teamsConfig.graphToken,
+          webhookUrl,
+          recipientEmail,
+          title: 'Attendance Notification',
+          message
+        })
+      });
+      if (feedback) feedback.textContent = `✓ Sent (${res.recipient || res.channel})!`;
+      setTimeout(() => $('#teams-send-modal')?.classList.add('hidden'), 1200);
+    } catch (err) {
+      if (feedback) feedback.textContent = `✕ ${err.message}`;
+    }
+  });
+
+  $('#teams-auto-send-btn')?.addEventListener('click', async () => {
+    if (!state.uploadId) {
+      $('#copy-status').textContent = 'Upload an attendance workbook first.';
+      return;
+    }
+    readTeamsModalInputs();
+    const mappedCount = Object.keys(teamsConfig.tlDirectory).length;
+    if (teamsConfig.mode === 'graph' && !mappedCount) {
+      openTeamsModal();
+      $('#teams-conn-status').textContent = 'Map at least one Team Leader email/webhook before Auto-Send.';
+      return;
+    }
+
+    $('#copy-status').textContent = 'Sending automated messages to Team Leaders...';
+    try {
+      const reportDate = $('#reportDateValue')?.textContent || '';
+      const res = await apiFetch('/api/teams/auto-send-tl', {
+        method: 'POST',
+        body: JSON.stringify({
+          uploadId: state.uploadId,
+          records: state.records,
+          fileName: state.fileName,
+          lobs: state.selectedLobs,
+          tls: state.selectedTls,
+          scope: teamsConfig.autoScope,
+          mode: teamsConfig.mode,
+          graphToken: teamsConfig.graphToken,
+          defaultWebhookUrl: teamsConfig.webhookUrl,
+          tlDirectory: teamsConfig.tlDirectory,
+          template: teamsConfig.tlTemplate,
+          reportDate
+        })
+      });
+      const summary = `Auto-Send complete — Sent: ${res.sent.length}, Skipped (unmapped): ${res.skipped.length}, Failed: ${res.failed.length}.`;
+      $('#copy-status').textContent = summary;
+    } catch (err) {
+      $('#copy-status').textContent = `Auto-Send error: ${err.message}`;
     }
   });
 }
@@ -887,6 +1233,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initTabs();
   initEvents();
+  loadTeamsConfig();
+  initTeamsEvents();
   renderLobs();
   renderTls();
   renderSummary();

@@ -8,6 +8,13 @@ const { parseWorkbook } = require('./services/excelParser');
 const { analyzeAttendance } = require('./services/attendanceAnalyzer');
 const { getUniqueLobs, getUniqueTls } = require('./services/lobFilter');
 const { answerQuestion } = require('./services/agentSearch');
+const {
+  DEFAULT_TL_TEMPLATE,
+  renderTemplate,
+  formatFindingsBulletList,
+  testTeamsConnection,
+  dispatchTeamsMessage
+} = require('./services/teamsNotifier');
 
 const app = express();
 
@@ -54,6 +61,19 @@ setInterval(() => {
   }
 }, 15 * 60 * 1000).unref();
 
+function resolveSessionData(body = {}) {
+  if (Array.isArray(body.records)) {
+    return {
+      records: body.records,
+      fileName: body.fileName || 'attendance-report',
+      reportDate: body.reportDate || ''
+    };
+  }
+  const session = sessions.get(body.uploadId);
+  if (!session) return null;
+  return session;
+}
+
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });
@@ -90,6 +110,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
       warnings: parsed.warnings,
       lobs,
       tls,
+      records: parsed.records,
       summary: analysis.summary
     });
   } catch (error) {
@@ -99,9 +120,9 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
 
 app.post('/api/analyze', (req, res) => {
   try {
-    const { uploadId, lobs = [], tls = [] } = req.body;
+    const { lobs = [], tls = [] } = req.body;
 
-    const session = sessions.get(uploadId);
+    const session = resolveSessionData(req.body);
     if (!session) {
       return res.status(404).json({ error: 'Upload session not found. Please upload the workbook again.' });
     }
@@ -116,9 +137,9 @@ app.post('/api/analyze', (req, res) => {
 
 app.post('/api/ask', (req, res) => {
   try {
-    const { uploadId, question = '', lobs = [], tls = [], context = {} } = req.body;
+    const { question = '', lobs = [], tls = [], context = {} } = req.body;
 
-    const session = sessions.get(uploadId);
+    const session = resolveSessionData(req.body);
     if (!session) {
       return res.status(404).json({ error: 'Upload session not found. Please upload the workbook again.' });
     }
@@ -141,9 +162,9 @@ app.post('/api/ask', (req, res) => {
 
 app.post('/api/export', (req, res) => {
   try {
-    const { uploadId, lobs = [], tls = [], format = 'xlsx', findings: customFindings = null } = req.body;
+    const { lobs = [], tls = [], format = 'xlsx', findings: customFindings = null } = req.body;
 
-    const session = sessions.get(uploadId);
+    const session = resolveSessionData(req.body);
     if (!session) {
       return res.status(404).json({ error: 'Upload session not found. Please upload the workbook again.' });
     }
@@ -239,6 +260,131 @@ app.post('/api/export', (req, res) => {
   }
 });
 
+app.post('/api/teams/test', async (req, res) => {
+  try {
+    const { mode = 'graph', graphToken = '', webhookUrl = '' } = req.body || {};
+    const result = await testTeamsConnection({ mode, graphToken, webhookUrl });
+    return res.json(result);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+app.post('/api/teams/send', async (req, res) => {
+  try {
+    const {
+      mode = 'graph',
+      graphToken = '',
+      webhookUrl = '',
+      recipientEmail = '',
+      title = 'Attendance Notification',
+      message = ''
+    } = req.body || {};
+
+    if (!String(message).trim()) {
+      return res.status(400).json({ error: 'Message content cannot be empty.' });
+    }
+
+    const result = await dispatchTeamsMessage({
+      mode,
+      graphToken,
+      webhookUrl,
+      recipientEmail,
+      title,
+      message
+    });
+
+    return res.json({ ok: true, ...result });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+app.post('/api/teams/auto-send-tl', async (req, res) => {
+  try {
+    const {
+      uploadId,
+      lobs = [],
+      tls = [],
+      scope = 'pending',
+      mode = 'graph',
+      graphToken = '',
+      defaultWebhookUrl = '',
+      tlDirectory = {},
+      template = DEFAULT_TL_TEMPLATE,
+      reportDate = ''
+    } = req.body || {};
+
+    const session = resolveSessionData(req.body);
+    if (!session) {
+      return res.status(404).json({ error: 'Upload session not found. Please upload the workbook again.' });
+    }
+
+    const analysis = analyzeAttendance(session.records, lobs, tls);
+    const sourceFindings =
+      scope === 'pending'
+        ? analysis.pendingReview
+        : scope === 'approved'
+          ? analysis.approvedExceptions
+          : analysis.findings;
+
+    const byTl = new Map();
+    for (const finding of sourceFindings) {
+      const tlName = (finding.tl || '').trim() || 'Unassigned';
+      if (!byTl.has(tlName)) byTl.set(tlName, []);
+      byTl.get(tlName).push(finding);
+    }
+
+    const results = { sent: [], skipped: [], failed: [] };
+
+    for (const [tlName, tlFindings] of byTl.entries()) {
+      const target = tlDirectory[tlName] || '';
+      const isWebhookTarget = /^https?:\/\//i.test(target);
+      const effectiveWebhook = isWebhookTarget ? target : (mode === 'webhook' ? defaultWebhookUrl : '');
+      const effectiveEmail = !isWebhookTarget ? target : '';
+
+      if (mode === 'graph' && !effectiveEmail && !isWebhookTarget) {
+        results.skipped.push({ tl: tlName, count: tlFindings.length, reason: 'No Teams email/webhook mapped' });
+        continue;
+      }
+      if (mode === 'webhook' && !effectiveWebhook) {
+        results.skipped.push({ tl: tlName, count: tlFindings.length, reason: 'No Webhook URL mapped' });
+        continue;
+      }
+
+      const renderedMessage = renderTemplate(template || DEFAULT_TL_TEMPLATE, {
+        tl: tlName,
+        count: tlFindings.length,
+        reportDate: reportDate || session.reportDate || 'Today',
+        findingsList: formatFindingsBulletList(tlFindings),
+        lob: [...new Set(tlFindings.map((f) => f.lob))].join(', ')
+      });
+
+      try {
+        await dispatchTeamsMessage({
+          mode: isWebhookTarget ? 'webhook' : mode,
+          graphToken,
+          webhookUrl: effectiveWebhook,
+          recipientEmail: effectiveEmail,
+          title: `Attendance Update for ${tlName} (${tlFindings.length} items)`,
+          message: renderedMessage
+        });
+        results.sent.push({ tl: tlName, count: tlFindings.length, target: effectiveEmail || 'Webhook' });
+      } catch (err) {
+        results.failed.push({ tl: tlName, count: tlFindings.length, error: err.message });
+      }
+    }
+
+    return res.json({
+      ok: true,
+      totalTls: byTl.size,
+      ...results
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
 app.get('/api/sample', (req, res) => {
   try {
     const wb = XLSX.utils.book_new();
@@ -299,6 +445,10 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 3000;
 
-app.listen(PORT, () => {
-  console.log(`SEI Attendance Analysis Bot running on port ${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`SEI Attendance Analysis Bot running on port ${PORT}`);
+  });
+}
+
+module.exports = app;
