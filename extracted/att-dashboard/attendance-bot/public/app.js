@@ -1032,25 +1032,33 @@ function readTeamsModalInputs() {
 }
 
 function openDirectSendModal(prefillMessage, preselectTl = '') {
-  const select = $('#teams-recipient-select');
-  if (select) {
-    const options = ['<option value="">-- Choose saved Manager or TL --</option>'];
+  const box = $('#teams-recipient-checkboxes');
+  if (box) {
+    const items = [];
     for (const m of teamsConfig.managers) {
-      options.push(`<option value="${escapeHtml(m.target)}">Manager: ${escapeHtml(m.name)} (${escapeHtml(m.target)})</option>`);
+      items.push({ label: `Manager: ${m.name}`, target: m.target, type: 'manager', checked: false });
     }
     for (const [tl, target] of Object.entries(teamsConfig.tlDirectory)) {
       if (target) {
-        const selected = preselectTl && tl === preselectTl ? 'selected' : '';
-        options.push(`<option value="${escapeHtml(target)}" ${selected}>TL: ${escapeHtml(tl)} (${escapeHtml(target)})</option>`);
+        items.push({
+          label: `TL: ${tl}`,
+          target,
+          type: 'tl',
+          checked: Boolean(preselectTl && tl === preselectTl)
+        });
       }
     }
-    select.innerHTML = options.join('');
-    if (preselectTl && teamsConfig.tlDirectory[preselectTl]) {
-      $('#teams-recipient-custom').value = teamsConfig.tlDirectory[preselectTl];
+    if (!items.length) {
+      box.innerHTML = '<div class="muted" style="font-size:12px;">No saved Managers or TLs yet. Add them in 💬 Teams: Setup or enter a target below.</div>';
     } else {
-      $('#teams-recipient-custom').value = '';
+      box.innerHTML = items.map((item) => `
+        <label class="lob-item" style="justify-content:flex-start;">
+          <input type="checkbox" class="teams-recipient-cb" data-type="${item.type}" value="${escapeHtml(item.target)}" ${item.checked ? 'checked' : ''} />
+          <span>${escapeHtml(item.label)}</span>
+        </label>`).join('');
     }
   }
+  if ($('#teams-recipient-custom')) $('#teams-recipient-custom').value = '';
   if ($('#teams-direct-message')) $('#teams-direct-message').value = prefillMessage || '';
   if ($('#teams-send-feedback')) $('#teams-send-feedback').textContent = '';
   $('#teams-send-modal')?.classList.remove('hidden');
@@ -1131,10 +1139,10 @@ function initTeamsEvents() {
     setTimeout(() => { $('#copy-status').textContent = ''; }, 3000);
   });
 
-  $('#teams-recipient-select')?.addEventListener('change', (e) => {
-    if (e.target.value && $('#teams-recipient-custom')) {
-      $('#teams-recipient-custom').value = e.target.value;
-    }
+  $('#teams-select-all-mgrs')?.addEventListener('click', () => {
+    document.querySelectorAll('.teams-recipient-cb[data-type="manager"]').forEach((cb) => {
+      cb.checked = true;
+    });
   });
 
   $('#teams-send-manager-btn')?.addEventListener('click', () => {
@@ -1149,42 +1157,57 @@ function initTeamsEvents() {
   });
 
   $('#teams-send-confirm')?.addEventListener('click', async () => {
-    const target = $('#teams-recipient-custom')?.value.trim() || '';
+    const checkedTargets = Array.from(document.querySelectorAll('.teams-recipient-cb:checked')).map((cb) => cb.value.trim());
+    const customTarget = $('#teams-recipient-custom')?.value.trim() || '';
+    if (customTarget) checkedTargets.push(customTarget);
+
+    const targets = [...new Set(checkedTargets.filter(Boolean))];
     const message = $('#teams-direct-message')?.value.trim() || '';
     const feedback = $('#teams-send-feedback');
+
     if (!message) { if (feedback) feedback.textContent = 'Message cannot be empty.'; return; }
-
-    const isWebhook = /^https?:\/\//i.test(target);
-    const effectiveMode = isWebhook ? 'webhook' : teamsConfig.mode;
-    const webhookUrl = isWebhook ? target : teamsConfig.webhookUrl;
-    const recipientEmail = !isWebhook ? target : '';
-
-    if (effectiveMode === 'graph' && !recipientEmail) {
-      if (feedback) feedback.textContent = 'Please select a Manager/TL or enter their Teams email.';
-      return;
-    }
-    if (effectiveMode === 'webhook' && !webhookUrl) {
-      if (feedback) feedback.textContent = 'Please provide a Teams Webhook URL.';
-      return;
+    if (!targets.length) {
+      if (teamsConfig.mode === 'webhook' && teamsConfig.webhookUrl) {
+        targets.push(teamsConfig.webhookUrl);
+      } else {
+        if (feedback) feedback.textContent = 'Please select at least one Manager/TL or enter an email/webhook URL.';
+        return;
+      }
     }
 
-    if (feedback) feedback.textContent = 'Sending via Microsoft Teams...';
-    try {
-      const res = await apiFetch('/api/teams/send', {
-        method: 'POST',
-        body: JSON.stringify({
-          mode: effectiveMode,
-          graphToken: teamsConfig.graphToken,
-          webhookUrl,
-          recipientEmail,
-          title: 'Attendance Notification',
-          message
-        })
-      });
-      if (feedback) feedback.textContent = `✓ Sent (${res.recipient || res.channel})!`;
+    if (feedback) feedback.textContent = `Sending to ${targets.length} recipient(s)...`;
+    let sentCount = 0;
+    const errors = [];
+
+    for (const target of targets) {
+      const isWebhook = /^https?:\/\//i.test(target);
+      const effectiveMode = isWebhook ? 'webhook' : teamsConfig.mode;
+      const webhookUrl = isWebhook ? target : teamsConfig.webhookUrl;
+      const recipientEmail = !isWebhook ? target : '';
+
+      try {
+        await apiFetch('/api/teams/send', {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: effectiveMode,
+            graphToken: teamsConfig.graphToken,
+            webhookUrl,
+            recipientEmail,
+            title: 'Attendance Notification',
+            message
+          })
+        });
+        sentCount += 1;
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
+
+    if (errors.length === 0) {
+      if (feedback) feedback.textContent = `✓ Sent to ${sentCount}/${targets.length} recipient(s)!`;
       setTimeout(() => $('#teams-send-modal')?.classList.add('hidden'), 1200);
-    } catch (err) {
-      if (feedback) feedback.textContent = `✕ ${err.message}`;
+    } else {
+      if (feedback) feedback.textContent = `Sent ${sentCount}/${targets.length}. Failed: ${errors[0]}`;
     }
   });
 

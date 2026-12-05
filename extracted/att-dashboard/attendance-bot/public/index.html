@@ -415,13 +415,14 @@
         </div>
         <div class="modal-body">
           <div class="teams-section">
-            <label class="filter-group-label" for="teams-recipient-select">Select Saved Manager / TL</label>
-            <select id="teams-recipient-select" class="select-input" style="width:100%;">
-              <option value="">-- Choose saved recipient or enter below --</option>
-            </select>
+            <div class="panel-header" style="margin-bottom:4px;">
+              <label class="filter-group-label" style="margin:0;">Select Saved Managers / TLs</label>
+              <button type="button" id="teams-select-all-mgrs" class="btn ghost small">Select All Managers</button>
+            </div>
+            <div id="teams-recipient-checkboxes" class="teams-directory-list"></div>
           </div>
           <div class="teams-section">
-            <label class="filter-group-label" for="teams-recipient-custom">Or Enter Teams Email / Webhook URL</label>
+            <label class="filter-group-label" for="teams-recipient-custom">And/Or Enter Extra Teams Email / Webhook URL</label>
             <input id="teams-recipient-custom" type="text" class="quick-search-input" style="width:100%;" placeholder="manager@company.com or https://..." />
           </div>
           <div class="teams-section">
@@ -436,6 +437,6 @@
       </div>
     </div>
 
-    <script src="app.js?v=6"></script>
+    <script src="app.js?v=7"></script>
   </body>
 </html>
