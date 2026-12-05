@@ -1787,12 +1787,50 @@ const accessStore = {
   inviteToken: ''
 };
 
-function loadAccessStore() {
+async function loadAccessStore() {
   try {
     const raw = JSON.parse(localStorage.getItem('sei-tl-users-bundle') || '{}');
     if (Array.isArray(raw.users)) accessStore.users = raw.users;
     if (raw.tlUsersJson) accessStore.tlUsersJson = raw.tlUsersJson;
     if (raw.inviteToken) accessStore.inviteToken = raw.inviteToken;
+  } catch (e) { /* ignore */ }
+  try {
+    const res = await fetch('/api/auth/users');
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.users) && data.users.length) {
+        accessStore.users = data.users;
+        accessStore.tlUsersJson = JSON.stringify(data.users);
+        saveAccessStore();
+      }
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function loadLatestWorkbook() {
+  try {
+    const res = await fetch('/api/latest');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.available || !Array.isArray(data.records) || !data.records.length) return;
+
+    state.uploadId = data.uploadId || 'latest';
+    state.fileName = data.fileName || '';
+    state.records = data.records || [];
+    state.lobs = data.lobs || [];
+    state.tls = data.tls || [];
+    state.reportDate = data.reportDate || '—';
+
+    if ($('#file-name-display')) $('#file-name-display').textContent = state.fileName;
+    if ($('#reportDateValue')) $('#reportDateValue').textContent = state.reportDate;
+
+    loadDismissals(`${state.fileName}::${state.reportDate}`);
+    renderWarnings(data.warnings || []);
+    renderLobs();
+    renderTls();
+    renderTeamsDirectories();
+    logActivity(`Loaded saved workbook: ${state.fileName}`);
+    await analyzeWorkbook();
   } catch (e) { /* ignore */ }
 }
 
@@ -1963,13 +2001,9 @@ function initAccessControlEvents() {
   });
 
   $('#acc-copy-invite')?.addEventListener('click', async () => {
-    if (!accessStore.inviteToken) {
-      $('#acc-status').textContent = 'Create at least one TL user first.';
-      return;
-    }
-    const url = `${window.location.origin}/?tl=1&invite=${encodeURIComponent(accessStore.inviteToken)}`;
+    const url = `${window.location.origin}/?tl=1`;
     await copyText(url);
-    $('#acc-status').textContent = '✓ Copied TL Login Link to clipboard!';
+    $('#acc-status').textContent = `✓ Copied short TL link: ${url}`;
   });
 
   $('#acc-copy-env')?.addEventListener('click', async () => {
@@ -1994,6 +2028,7 @@ function initAccessControlEvents() {
       $('#tl-login-overlay')?.classList.add('hidden');
       applyUserPermissions(res.user);
       logActivity(`Signed in as ${res.user.displayName} (TL)`);
+      await loadLatestWorkbook();
     } catch (err) {
       if (errEl) errEl.textContent = err.message;
     }
@@ -2010,7 +2045,7 @@ function initAccessControlEvents() {
 }
 
 async function initAuthGate() {
-  loadAccessStore();
+  await loadAccessStore();
   initAccessControlEvents();
 
   const params = new URLSearchParams(window.location.search);
@@ -2024,6 +2059,7 @@ async function initAuthGate() {
         body: JSON.stringify({ token: savedSession })
       });
       applyUserPermissions(res.user);
+      await loadLatestWorkbook();
       return;
     } catch (e) {
       sessionStorage.removeItem('sei-tl-session');
@@ -2037,6 +2073,7 @@ async function initAuthGate() {
 
   // Default Admin mode: works immediately without username or password
   applyUserPermissions(null);
+  await loadLatestWorkbook();
 }
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -76,14 +76,14 @@ function sanitizeUser(user) {
   };
 }
 
-function authenticateUser({ username, password, inviteToken = '' }) {
+function authenticateUser({ username, password, inviteToken = '', extraUsers = [] }) {
   const cleanUser = String(username || '').trim().toLowerCase();
   const cleanPass = String(password || '');
   if (!cleanUser || !cleanPass) {
     throw new Error('Username and password are required.');
   }
 
-  let candidateUsers = loadEnvUsers();
+  let candidateUsers = [...(Array.isArray(extraUsers) ? extraUsers : []), ...loadEnvUsers()];
 
   if (inviteToken) {
     const bundle = verifySignedPayload(inviteToken);

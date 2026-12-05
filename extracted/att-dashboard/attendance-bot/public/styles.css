@@ -1565,3 +1565,15 @@ main.dashboard-main {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Fix vertical flex-basis stretching on .quick-search-input inside modals */
+.teams-section .quick-search-input,
+.modal-card .quick-search-input {
+  flex: none;
+  height: 40px;
+}
+
+.teams-add-row .quick-search-input {
+  flex: 1 1 180px;
+  height: 40px;
+}

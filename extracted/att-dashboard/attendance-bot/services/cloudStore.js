@@ -1,0 +1,133 @@
+const fs = require('fs');
+const path = require('path');
+
+const TMP_DIR = '/tmp';
+const LOCAL_USERS_FILE = path.join(TMP_DIR, 'sei-tl-users.json');
+const LOCAL_UPLOAD_FILE = path.join(TMP_DIR, 'sei-latest-upload.json');
+
+let memoryUsers = null;
+let memoryUpload = null;
+
+function getGitHubConfig() {
+  const token = process.env.GITHUB_TOKEN || '';
+  const repo = process.env.GITHUB_REPO || 'mohoca87/att-dashboard';
+  const branch = process.env.GITHUB_DATA_BRANCH || 'data';
+  return { token: token.trim(), repo: repo.trim(), branch: branch.trim() };
+}
+
+async function readFromGitHub(filePath) {
+  const { token, repo, branch } = getGitHubConfig();
+  if (!token) return null;
+
+  const url = `https://api.github.com/repos/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'sei-attendance-bot'
+    }
+  });
+
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data.content) return null;
+
+  const decoded = Buffer.from(data.content, 'base64').toString('utf8');
+  return { parsed: JSON.parse(decoded), sha: data.sha };
+}
+
+async function writeToGitHub(filePath, jsonObj, message) {
+  const { token, repo, branch } = getGitHubConfig();
+  if (!token) return false;
+
+  const existing = await readFromGitHub(filePath).catch(() => null);
+  const contentB64 = Buffer.from(JSON.stringify(jsonObj), 'utf8').toString('base64');
+
+  const url = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+  const body = {
+    message,
+    content: contentB64,
+    branch
+  };
+  if (existing?.sha) body.sha = existing.sha;
+
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'sei-attendance-bot'
+    },
+    body: JSON.stringify(body)
+  });
+
+  return res.ok;
+}
+
+async function loadUsers() {
+  try {
+    const gh = await readFromGitHub('tl-users.json');
+    if (gh && Array.isArray(gh.parsed)) {
+      memoryUsers = gh.parsed;
+      return gh.parsed;
+    }
+  } catch (e) { /* fallback */ }
+
+  if (Array.isArray(memoryUsers)) return memoryUsers;
+
+  try {
+    if (fs.existsSync(LOCAL_USERS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_USERS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) { /* ignore */ }
+
+  return [];
+}
+
+async function saveUsers(users) {
+  memoryUsers = users;
+  try {
+    fs.writeFileSync(LOCAL_USERS_FILE, JSON.stringify(users), 'utf8');
+  } catch (e) { /* ignore */ }
+
+  await writeToGitHub('tl-users.json', users, 'Update TL users').catch(() => false);
+}
+
+async function loadLatestUpload() {
+  try {
+    const gh = await readFromGitHub('latest-upload.json');
+    if (gh && gh.parsed && Array.isArray(gh.parsed.records)) {
+      memoryUpload = gh.parsed;
+      return gh.parsed;
+    }
+  } catch (e) { /* fallback */ }
+
+  if (memoryUpload) return memoryUpload;
+
+  try {
+    if (fs.existsSync(LOCAL_UPLOAD_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_UPLOAD_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.records)) return parsed;
+    }
+  } catch (e) { /* ignore */ }
+
+  return null;
+}
+
+async function saveLatestUpload(uploadPayload) {
+  memoryUpload = uploadPayload;
+  try {
+    fs.writeFileSync(LOCAL_UPLOAD_FILE, JSON.stringify(uploadPayload), 'utf8');
+  } catch (e) { /* ignore */ }
+
+  await writeToGitHub('latest-upload.json', uploadPayload, 'Update latest attendance upload').catch(() => false);
+}
+
+module.exports = {
+  loadUsers,
+  saveUsers,
+  loadLatestUpload,
+  saveLatestUpload
+};

@@ -20,6 +20,12 @@ const {
   verifySessionToken,
   buildHashedUsersBundle
 } = require('./services/accessControl');
+const {
+  loadUsers,
+  saveUsers,
+  loadLatestUpload,
+  saveLatestUpload
+} = require('./services/cloudStore');
 
 const app = express();
 
@@ -83,7 +89,7 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });
 
-app.post('/api/upload', upload.single('file'), (req, res) => {
+app.post('/api/upload', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded.' });
@@ -105,7 +111,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
       reportDate: parsed.reportDate
     });
 
-    return res.json({
+    const latestPayload = {
       uploadId,
       fileName: req.file.originalname,
       reportDate: parsed.reportDate,
@@ -115,11 +121,34 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
       warnings: parsed.warnings,
       lobs,
       tls,
-      records: parsed.records,
+      records: parsed.records
+    };
+
+    await saveLatestUpload(latestPayload);
+
+    return res.json({
+      ...latestPayload,
       summary: analysis.summary
     });
   } catch (error) {
     return res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/latest', async (req, res) => {
+  try {
+    const latest = await loadLatestUpload();
+    if (!latest || !Array.isArray(latest.records)) {
+      return res.json({ available: false });
+    }
+    const analysis = analyzeAttendance(latest.records, [], []);
+    return res.json({
+      available: true,
+      ...latest,
+      summary: analysis.summary
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
   }
 });
 
@@ -390,10 +419,11 @@ app.post('/api/teams/auto-send-tl', async (req, res) => {
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const { username = '', password = '', inviteToken = '' } = req.body || {};
-    const result = authenticateUser({ username, password, inviteToken });
+    const extraUsers = await loadUsers();
+    const result = authenticateUser({ username, password, inviteToken, extraUsers });
     return res.json({ ok: true, ...result });
   } catch (error) {
     return res.status(401).json({ error: error.message });
@@ -409,10 +439,20 @@ app.post('/api/auth/verify', (req, res) => {
   return res.json({ ok: true, user });
 });
 
-app.post('/api/auth/hash-users', (req, res) => {
+app.get('/api/auth/users', async (req, res) => {
+  try {
+    const users = await loadUsers();
+    return res.json({ ok: true, users });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/auth/hash-users', async (req, res) => {
   try {
     const { users = [] } = req.body || {};
     const bundle = buildHashedUsersBundle(users);
+    await saveUsers(bundle.users);
     return res.json({ ok: true, ...bundle });
   } catch (error) {
     return res.status(400).json({ error: error.message });
