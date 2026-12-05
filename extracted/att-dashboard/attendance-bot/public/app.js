@@ -8,7 +8,13 @@ const state = {
   tls: [],
   selectedTls: [],
   analysis: null,
-  activeTab: 'approved',
+  activeTab: 'all',
+  viewMode: 'table',
+  page: 1,
+  pageSize: 10,
+  selectedRowIds: new Set(),
+  spotlightId: null,
+  activityLog: [],
   selectedCategories: [],
   dismissedCardIds: new Set(),
   chatContext: { agentName: null },
@@ -87,7 +93,10 @@ function renderWarnings(warnings = []) {
   const container = $('#warnings');
   const countBadge = $('#warnings-count');
   if (!panel || !container) return;
-  if (countBadge) countBadge.textContent = String(warnings.length);
+  if (countBadge) {
+    countBadge.textContent = String(warnings.length);
+    countBadge.classList.toggle('hidden', warnings.length === 0);
+  }
   if (!warnings.length) { container.innerHTML = ''; return; }
   panel.classList.remove('hidden');
   container.innerHTML = warnings.map(w => `<div class="warning-item">${escapeHtml(w)}</div>`).join('');
@@ -239,18 +248,54 @@ function renderCharts(summary) {
 
 function renderSummary() {
   const summary = state.analysis?.summary;
-  $('#totalAgents').textContent = summary?.totalAgents ?? 0;
-  $('#affectedAgents').textContent = summary?.affectedAgents ?? 0;
+  const totalAgents = summary?.totalAgents ?? 0;
+  const affected = summary?.affectedAgents ?? 0;
+  const approved = summary?.counts?.approvedExceptions ?? 0;
+  const pending = summary?.counts?.pendingReview ?? 0;
+  const totalFindings = summary?.counts?.totalFindings ?? 0;
+
+  $('#totalAgents').textContent = totalAgents;
+  $('#affectedAgents').textContent = affected;
+  if ($('#kpi-affected-pct')) {
+    const pct = totalAgents > 0 ? Math.round((affected / totalAgents) * 100) : 0;
+    $('#kpi-affected-pct').textContent = `${pct}%`;
+  }
   $('#lateInCount').textContent = summary?.counts?.lateIn ?? 0;
   $('#earlyOutCount').textContent = summary?.counts?.earlyOut ?? 0;
   $('#overtimeCount').textContent = summary?.counts?.overtime ?? 0;
   $('#staffedCount').textContent = summary?.counts?.staffedVariance ?? 0;
   if ($('#lateBreaksCount')) $('#lateBreaksCount').textContent = summary?.counts?.lateBreaks ?? 0;
   if ($('#outageCount')) $('#outageCount').textContent = summary?.counts?.outage ?? 0;
-  $('#pendingCount').textContent = summary?.counts?.pendingReview ?? 0;
-  $('#approvedCount').textContent = summary?.counts?.approvedExceptions ?? 0;
+  $('#pendingCount').textContent = pending;
+  $('#approvedCount').textContent = approved;
+
+  if ($('#approvalSlaPct')) {
+    const totalReq = approved + pending;
+    $('#approvalSlaPct').textContent = totalReq > 0 ? `${Math.round((approved / totalReq) * 100)}%` : '—';
+  }
+  if ($('#nav-findings-badge')) $('#nav-findings-badge').textContent = totalFindings;
+  if ($('#nav-pending-badge')) $('#nav-pending-badge').textContent = pending;
+  if ($('#tab-count-all')) $('#tab-count-all').textContent = totalFindings;
+  if ($('#tab-count-pending')) $('#tab-count-pending').textContent = pending;
+  if ($('#tab-count-approved')) $('#tab-count-approved').textContent = approved;
+
+  if ($('#overview-subtitle') && state.fileName) {
+    const lobCount = (summary?.byLob || []).length;
+    const tlCount = (summary?.byTl || []).length;
+    $('#overview-subtitle').textContent = `${state.reportDate || 'Today'} • ${totalAgents} agents, ${lobCount} LOBs, ${tlCount} Team Leaders`;
+  }
+
+  const sidebarLob = $('#sidebar-lob-quick');
+  if (sidebarLob) {
+    const prev = sidebarLob.value;
+    sidebarLob.innerHTML = '<option value="">All Lines of Business</option>' +
+      state.lobs.map(l => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('');
+    sidebarLob.value = state.selectedLobs.length === 1 ? state.selectedLobs[0] : (prev && state.lobs.includes(prev) ? prev : '');
+  }
 
   renderCharts(summary);
+  renderHeatmap(summary);
+  renderAlerts(summary);
 
   const isTl = state.breakdownMode === 'tl';
   const nameHeader = $('#lob-summary-table thead th[data-sort="name"]');
@@ -512,13 +557,248 @@ function groupedAgentCard(agentName, items) {
     </article>`;
 }
 
+function logActivity(text) {
+  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  state.activityLog.unshift({ time, text });
+  if (state.activityLog.length > 15) state.activityLog.pop();
+  const list = $('#activity-log');
+  if (list) {
+    list.innerHTML = state.activityLog
+      .map(item => `<div class="activity-item"><strong>${escapeHtml(item.time)}</strong> &nbsp;${escapeHtml(item.text)}</div>`)
+      .join('');
+  }
+}
+
+function renderHeatmap(summary) {
+  const container = $('#chart-heatmap');
+  if (!container) return;
+  const rows = summary?.byLob || [];
+  if (!rows.length) {
+    container.innerHTML = '<div class="muted" style="font-size:13px;">Upload a workbook to view the LOB heatmap.</div>';
+    return;
+  }
+
+  const cols = [
+    { key: 'lateIn', label: 'Late' },
+    { key: 'earlyOut', label: 'Early' },
+    { key: 'overtime', label: 'OT' },
+    { key: 'staffedVariance', label: 'Staff' },
+    { key: 'lateBreaks', label: 'Brk' },
+    { key: 'outage', label: 'Out' }
+  ];
+
+  const heatClass = (val) => {
+    if (!val) return 'hm-0';
+    if (val <= 2) return 'hm-1';
+    if (val <= 5) return 'hm-2';
+    if (val <= 10) return 'hm-3';
+    return 'hm-4';
+  };
+
+  const head = `<tr><th>LOB</th>${cols.map(c => `<th>${c.label}</th>`).join('')}</tr>`;
+  const body = rows.slice(0, 6).map(r => {
+    const cells = cols.map(c => {
+      const v = r[c.key] || 0;
+      return `<td class="hm-cell ${heatClass(v)}">${v}</td>`;
+    }).join('');
+    return `<tr><td class="hm-lob" title="${escapeHtml(r.lob)}">${escapeHtml(r.lob)}</td>${cells}</tr>`;
+  }).join('');
+
+  container.innerHTML = `<table class="heatmap-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+function renderAlerts(summary) {
+  const container = $('#alerts-list');
+  if (!container) return;
+  if (!summary) {
+    container.innerHTML = '<div class="muted" style="font-size:13px;">No alerts yet. Upload a workbook to run checks.</div>';
+    return;
+  }
+
+  const alerts = [];
+  const c = summary.counts || {};
+  if ((c.pendingReview || 0) > 0) {
+    alerts.push({ dot: 'red', text: `${c.pendingReview} exception(s) pending approval review`, tab: 'pending' });
+  }
+  if ((c.outage || 0) > 0) {
+    alerts.push({ dot: 'orange', text: `${c.outage} outage record(s) require recovery check`, cat: 'outage' });
+  }
+  if ((c.lateIn || 0) > 0) {
+    alerts.push({ dot: 'orange', text: `${c.lateIn} Late IN exception(s) detected`, cat: 'late_in' });
+  }
+  if ((c.warnings || 0) > 0) {
+    alerts.push({ dot: 'blue', text: `${c.warnings} data warning(s) flagged in findings`, tab: 'all' });
+  }
+
+  if (!alerts.length) {
+    container.innerHTML = '<div class="muted" style="font-size:13px;">✓ All clear — no critical attendance alerts.</div>';
+    return;
+  }
+
+  container.innerHTML = alerts.slice(0, 4).map((a, idx) => `
+    <div class="alert-row">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="alert-dot ${a.dot}"></span>
+        <span>${escapeHtml(a.text)}</span>
+      </div>
+      <button type="button" class="btn ghost small alert-jump-btn" data-tab="${a.tab || ''}" data-cat="${a.cat || ''}" data-idx="${idx}">View</button>
+    </div>`).join('');
+
+  container.querySelectorAll('.alert-jump-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.tab) {
+        document.querySelector(`.tab-btn[data-tab="${btn.dataset.tab}"]`)?.click();
+      }
+      if (btn.dataset.cat) {
+        state.selectedCategories = [btn.dataset.cat];
+        renderCategoryFilters();
+        renderCards();
+      }
+      $('#section-workspace')?.scrollIntoView({ behavior: 'smooth' });
+    });
+  });
+}
+
+function renderSpotlight(finding) {
+  const body = $('#spotlight-body');
+  const badge = $('#spotlight-badge');
+  if (!body || !badge) return;
+  if (!finding) {
+    badge.textContent = 'Select a row';
+    badge.className = 'badge bg-gray';
+    body.innerHTML = '<div class="muted" style="font-size:13px;">Click any finding row to inspect the agent\'s schedule vs. actual timeline and actions.</div>';
+    return;
+  }
+
+  state.spotlightId = finding.id;
+  badge.textContent = finding.approvalStatus;
+  badge.className = `badge bg-${finding.approved ? 'green' : finding.approvalStatus === 'No' ? 'red' : 'gray'}`;
+
+  body.innerHTML = `
+    <div style="font-weight:700;font-size:15px;margin-bottom:4px;">${escapeHtml(finding.agentName)}</div>
+    <div class="muted" style="font-size:12px;margin-bottom:10px;">${escapeHtml(finding.lob)} • TL: ${escapeHtml(finding.tl || 'Unassigned')}</div>
+    <div class="badges" style="margin-bottom:10px;">
+      <span class="badge bg-${finding.color}">${escapeHtml(finding.issue)}</span>
+      ${finding.diffDisplay ? `<span class="badge bg-gray">${escapeHtml(finding.diffDisplay)}</span>` : ''}
+    </div>
+    <div style="font-size:12px;margin-bottom:10px;">
+      <div><strong>Scheduled:</strong> ${escapeHtml(finding.scheduled || '—')}</div>
+      <div class="timeline-track"><div class="timeline-fill" style="width:100%;"></div></div>
+      <div><strong>Actual:</strong> ${escapeHtml(finding.actual || '—')}</div>
+      <div class="timeline-track"><div class="timeline-fill" style="width:${finding.severity === 'high' ? 78 : 92}%;background:var(--${finding.color === 'red' ? 'red' : 'primary'});"></div></div>
+    </div>
+    ${finding.comments ? `<div class="muted" style="font-size:12px;margin-bottom:6px;"><strong>Comment:</strong> ${escapeHtml(finding.comments)}</div>` : ''}
+    ${finding.wfmComments ? `<div class="muted" style="font-size:12px;margin-bottom:8px;"><strong>WFM:</strong> ${escapeHtml(finding.wfmComments)}</div>` : ''}
+    <div class="action-box" style="margin-bottom:10px;padding:10px;">
+      <div class="field-label">Action</div>
+      <div class="field-value" style="font-size:12px;">${escapeHtml(finding.action)}</div>
+    </div>
+    <div class="card-actions-row" style="margin-top:0;">
+      <button type="button" class="btn secondary small copy-btn" data-id="${finding.id}">📋 Copy</button>
+      <button type="button" class="btn primary small teams-card-btn" data-id="${finding.id}">💬 Teams</button>
+    </div>`;
+}
+
+function updateBulkBar() {
+  const bar = $('#bulk-action-bar');
+  const countEl = $('#bulk-selected-count');
+  if (!bar || !countEl) return;
+  const count = state.selectedRowIds.size;
+  bar.classList.toggle('hidden', count === 0);
+  countEl.textContent = String(count);
+}
+
+function renderFindingsTable(findings) {
+  const tbody = $('#findings-table-body');
+  const pageInfo = $('#pagination-info');
+  const pageInd = $('#page-indicator');
+  if (!tbody) return;
+
+  const total = findings.length;
+  const totalPages = Math.max(1, Math.ceil(total / state.pageSize));
+  if (state.page > totalPages) state.page = totalPages;
+  if (state.page < 1) state.page = 1;
+
+  const start = (state.page - 1) * state.pageSize;
+  const pageItems = findings.slice(start, start + state.pageSize);
+
+  if (pageInfo) pageInfo.textContent = total ? `Showing ${start + 1}–${Math.min(start + state.pageSize, total)} of ${total}` : 'Showing 0 of 0';
+  if (pageInd) pageInd.textContent = `Page ${state.page} / ${totalPages}`;
+
+  if (!pageItems.length) {
+    const hasDismissed = state.dismissedCardIds.size > 0;
+    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:28px;" class="muted">${hasDismissed ? 'All findings dismissed. Click "↺ Reset" to show them again.' : 'No findings match your current filters.'}</td></tr>`;
+    updateBulkBar();
+    return;
+  }
+
+  tbody.innerHTML = pageItems.map(f => {
+    state.cardIndex.set(f.id, f);
+    const checked = state.selectedRowIds.has(f.id) ? 'checked' : '';
+    const appColor = f.approved ? 'green' : f.approvalStatus === 'No' ? 'red' : 'gray';
+    const selectedCls = state.spotlightId === f.id ? 'selected-row' : '';
+    return `
+      <tr class="finding-row ${selectedCls}" data-id="${f.id}">
+        <td><input type="checkbox" class="row-select-cb" data-id="${f.id}" ${checked} /></td>
+        <td><strong>${escapeHtml(f.agentName)}</strong></td>
+        <td>${escapeHtml(f.lob)}</td>
+        <td>${escapeHtml(f.tl || '—')}</td>
+        <td><span class="badge bg-${f.color}">${escapeHtml(f.issue)}</span></td>
+        <td>${escapeHtml(f.scheduled || '—')}</td>
+        <td>${escapeHtml(f.actual || '—')}</td>
+        <td><strong>${escapeHtml(f.diffDisplay || '—')}</strong></td>
+        <td><span class="badge bg-${appColor}">${escapeHtml(f.approvalStatus)}</span></td>
+        <td style="white-space:nowrap;">
+          <button type="button" class="btn ghost small copy-btn" data-id="${f.id}" title="Copy">📋</button>
+          <button type="button" class="btn ghost small teams-card-btn" data-id="${f.id}" title="Send to Teams">💬</button>
+          <button type="button" class="btn ghost small card-dismiss-btn" data-id="${f.id}" title="Dismiss">×</button>
+        </td>
+      </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('.row-select-cb').forEach(cb => {
+    cb.addEventListener('click', e => e.stopPropagation());
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.selectedRowIds.add(cb.dataset.id);
+      else state.selectedRowIds.delete(cb.dataset.id);
+      updateBulkBar();
+    });
+  });
+
+  tbody.querySelectorAll('tr.finding-row').forEach(tr => {
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('button') || e.target.closest('input')) return;
+      const f = state.cardIndex.get(tr.dataset.id);
+      if (f) {
+        renderSpotlight(f);
+        tbody.querySelectorAll('tr.finding-row').forEach(r => r.classList.toggle('selected-row', r === tr));
+      }
+    });
+  });
+
+  updateBulkBar();
+}
+
 function renderCards() {
   state.cardIndex.clear();
   const container = $('#results');
+  const tableWrap = $('#results-table-wrap');
   const findings = getCurrentFindings();
+
+  if (state.viewMode === 'table' && !state.groupByAgent) {
+    tableWrap?.classList.remove('hidden');
+    container?.classList.add('hidden');
+    renderFindingsTable(findings);
+    if (!state.spotlightId && findings.length) renderSpotlight(findings[0]);
+    return;
+  }
+
+  tableWrap?.classList.add('hidden');
+  container?.classList.remove('hidden');
+
   if (!findings.length) {
     const hasDismissed = state.dismissedCardIds.size > 0;
-    container.innerHTML = `<div class="empty">${hasDismissed ? 'All findings dismissed. Click "↺ Reset View" to show them again.' : 'No findings match your current filters.'}</div>`;
+    container.innerHTML = `<div class="empty">${hasDismissed ? 'All findings dismissed. Click "↺ Reset" to show them again.' : 'No findings match your current filters.'}</div>`;
     return;
   }
 
@@ -536,6 +816,7 @@ function renderCards() {
   }
 
   container.innerHTML = findings.map(findingCard).join('');
+  if (!state.spotlightId && findings.length) renderSpotlight(findings[0]);
 }
 
 function renderChatCards(cards, container) {
@@ -598,6 +879,7 @@ async function uploadWorkbook() {
     if (dateElement) dateElement.textContent = reportDate;
 
     setUploadStatus(`Uploaded ${data.fileName}. Available sheets: ${data.availableSheets.join(', ') || 'none'}.`);
+    logActivity(`Uploaded ${data.fileName} (${data.records?.length || 0} rows)`);
     await analyzeWorkbook();
   } catch (error) {
     setUploadStatus(error.message);
@@ -756,6 +1038,129 @@ function initTabs() {
 function initEvents() {
   const warningsToggle = $('#warnings-toggle');
   if (warningsToggle) warningsToggle.addEventListener('click', toggleUploadDetails);
+
+  $('#warnings-bell-btn')?.addEventListener('click', () => {
+    $('#warnings-panel')?.classList.remove('hidden');
+    toggleUploadDetails();
+  });
+
+  $('#mobile-menu-btn')?.addEventListener('click', () => {
+    $('#sidebar')?.classList.toggle('open');
+  });
+
+  $('#nav-teams-btn')?.addEventListener('click', () => {
+    $('#sidebar')?.classList.remove('open');
+    openTeamsModal();
+  });
+
+  document.querySelectorAll('.sidebar-nav .nav-item[data-nav]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.sidebar-nav .nav-item[data-nav]').forEach(b => b.classList.toggle('active', b === btn));
+      $('#sidebar')?.classList.remove('open');
+      const target = btn.dataset.nav;
+      if ($('#breadcrumb-page')) $('#breadcrumb-page').textContent = btn.textContent.trim();
+      if (target === 'overview') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (target === 'findings') {
+        document.querySelector('.tab-btn[data-tab="all"]')?.click();
+        $('#section-workspace')?.scrollIntoView({ behavior: 'smooth' });
+      } else if (target === 'approvals') {
+        document.querySelector('.tab-btn[data-tab="pending"]')?.click();
+        $('#section-workspace')?.scrollIntoView({ behavior: 'smooth' });
+      } else if (target === 'reports') {
+        $('#section-breakdown')?.scrollIntoView({ behavior: 'smooth' });
+      } else if (target === 'search') {
+        document.querySelector('.tab-btn[data-tab="search"]')?.click();
+        $('#section-workspace')?.scrollIntoView({ behavior: 'smooth' });
+      } else if (target === 'chat') {
+        document.querySelector('.tab-btn[data-tab="chat"]')?.click();
+        $('#section-workspace')?.scrollIntoView({ behavior: 'smooth' });
+      }
+    });
+  });
+
+  $('#sidebar-lob-quick')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    state.selectedLobs = val ? [val] : [];
+    renderLobs();
+    analyzeWorkbook();
+  });
+
+  const globalSearch = $('#global-search-input');
+  if (globalSearch) {
+    globalSearch.addEventListener('input', (e) => {
+      state.quickSearch = e.target.value.trim();
+      if ($('#findings-quick-search')) $('#findings-quick-search').value = state.quickSearch;
+      state.page = 1;
+      renderCards();
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      $('#global-search-input')?.focus();
+    }
+  });
+
+  $('#view-table-btn')?.addEventListener('click', () => {
+    state.viewMode = 'table';
+    $('#view-table-btn')?.classList.add('secondary', 'active');
+    $('#view-table-btn')?.classList.remove('ghost');
+    $('#view-cards-btn')?.classList.remove('secondary', 'active');
+    $('#view-cards-btn')?.classList.add('ghost');
+    renderCards();
+  });
+
+  $('#view-cards-btn')?.addEventListener('click', () => {
+    state.viewMode = 'cards';
+    $('#view-cards-btn')?.classList.add('secondary', 'active');
+    $('#view-cards-btn')?.classList.remove('ghost');
+    $('#view-table-btn')?.classList.remove('secondary', 'active');
+    $('#view-table-btn')?.classList.add('ghost');
+    renderCards();
+  });
+
+  $('#page-prev')?.addEventListener('click', () => {
+    if (state.page > 1) { state.page -= 1; renderCards(); }
+  });
+  $('#page-next')?.addEventListener('click', () => {
+    state.page += 1;
+    renderCards();
+  });
+
+  $('#select-all-findings')?.addEventListener('change', (e) => {
+    const checked = e.target.checked;
+    document.querySelectorAll('.row-select-cb').forEach(cb => {
+      cb.checked = checked;
+      if (checked) state.selectedRowIds.add(cb.dataset.id);
+      else state.selectedRowIds.delete(cb.dataset.id);
+    });
+    updateBulkBar();
+  });
+
+  $('#bulk-clear-btn')?.addEventListener('click', () => {
+    state.selectedRowIds.clear();
+    if ($('#select-all-findings')) $('#select-all-findings').checked = false;
+    renderCards();
+  });
+
+  $('#bulk-copy-btn')?.addEventListener('click', async () => {
+    const items = Array.from(state.selectedRowIds).map(id => state.cardIndex.get(id)).filter(Boolean);
+    if (!items.length) return;
+    await copyText(items.map(formatFindingForCopy).join('\n\n---\n\n'));
+    logActivity(`Copied ${items.length} selected finding(s)`);
+    $('#copy-status').textContent = `Copied ${items.length} selected finding(s).`;
+    setTimeout(() => { $('#copy-status').textContent = ''; }, 3000);
+  });
+
+  $('#bulk-teams-btn')?.addEventListener('click', () => {
+    const items = Array.from(state.selectedRowIds).map(id => state.cardIndex.get(id)).filter(Boolean);
+    if (!items.length) return;
+    openDirectSendModal(items.map(findingToText).join('\n\n---\n\n'));
+  });
+
+  $('#quick-export-btn')?.addEventListener('click', () => exportReport('xlsx'));
 
   const filterClear = $('#filter-clear');
   if (filterClear) filterClear.addEventListener('click', () => {
