@@ -15,6 +15,11 @@ const {
   testTeamsConnection,
   dispatchTeamsMessage
 } = require('./services/teamsNotifier');
+const {
+  authenticateUser,
+  verifySessionToken,
+  buildHashedUsersBundle
+} = require('./services/accessControl');
 
 const app = express();
 
@@ -382,6 +387,35 @@ app.post('/api/teams/auto-send-tl', async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  try {
+    const { username = '', password = '', inviteToken = '' } = req.body || {};
+    const result = authenticateUser({ username, password, inviteToken });
+    return res.json({ ok: true, ...result });
+  } catch (error) {
+    return res.status(401).json({ error: error.message });
+  }
+});
+
+app.post('/api/auth/verify', (req, res) => {
+  const { token = '' } = req.body || {};
+  const user = verifySessionToken(token);
+  if (!user) {
+    return res.status(401).json({ error: 'Session expired or invalid.' });
+  }
+  return res.json({ ok: true, user });
+});
+
+app.post('/api/auth/hash-users', (req, res) => {
+  try {
+    const { users = [] } = req.body || {};
+    const bundle = buildHashedUsersBundle(users);
+    return res.json({ ok: true, ...bundle });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
   }
 });
 

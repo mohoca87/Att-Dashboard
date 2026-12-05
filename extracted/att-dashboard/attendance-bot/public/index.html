@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Attendance Feedback — Workforce Overview</title>
-    <link rel="stylesheet" href="styles.css?v=9" />
+    <link rel="stylesheet" href="styles.css?v=10" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -61,16 +61,23 @@
             <span class="nav-icon">🔌</span>
             <span>Teams Integration</span>
           </button>
+          <button type="button" class="nav-item" id="nav-access-btn">
+            <span class="nav-icon">🔐</span>
+            <span>TL Users &amp; Permissions</span>
+          </button>
         </nav>
 
         <div class="sidebar-footer">
           <div class="sidebar-user">
-            <div class="user-avatar">WF</div>
+            <div class="user-avatar" id="sidebar-avatar">AD</div>
             <div class="user-meta">
-              <div class="user-name">WFM Operations</div>
+              <div class="user-name" id="sidebar-user-name">Admin (No Login)</div>
               <div class="user-role" id="teams-status-badge">Teams: Setup</div>
             </div>
           </div>
+          <button id="tl-logout-btn" class="btn ghost small sidebar-theme-btn hidden" type="button">
+            <span>🚪</span> Sign Out (TL)
+          </button>
           <button id="theme-toggle" class="btn ghost small sidebar-theme-btn" type="button">
             <span class="icon">🌙</span> Dark Mode
           </button>
@@ -603,6 +610,103 @@
       </div>
     </div>
 
-    <script src="app.js?v=9"></script>
+    <!-- TL Login Gate Overlay (Shown only on ?tl=1 / ?invite=... links) -->
+    <div id="tl-login-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tl-login-title">
+      <div class="modal-card" style="max-width:420px;">
+        <div class="modal-header">
+          <h2 id="tl-login-title">🔐 Team Leader Sign In</h2>
+        </div>
+        <div class="modal-body">
+          <p class="muted" style="margin:0;font-size:13px;">
+            Enter the username and password assigned by your WFM Administrator.
+          </p>
+          <div class="teams-section">
+            <label class="filter-group-label" for="tl-login-username">Username</label>
+            <input id="tl-login-username" type="text" class="quick-search-input" style="width:100%;" placeholder="e.g. elena.tl" autocomplete="username" />
+          </div>
+          <div class="teams-section">
+            <label class="filter-group-label" for="tl-login-password">Password</label>
+            <input id="tl-login-password" type="password" class="quick-search-input" style="width:100%;" placeholder="••••••••" autocomplete="current-password" />
+          </div>
+          <div id="tl-login-error" class="muted" style="color:var(--red);font-size:13px;"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="tl-login-submit" class="btn primary" style="width:100%;">Sign In to Dashboard</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Admin: TL Users & Permissions Modal -->
+    <div id="access-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="access-modal-title">
+      <div class="modal-card" style="max-width:780px;">
+        <div class="modal-header">
+          <h2 id="access-modal-title">🔐 TL Users &amp; Permissions (Admin)</h2>
+          <button type="button" class="btn ghost small" id="access-modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="muted" style="margin:0;font-size:13px;">
+            You have full Admin access without a password. Create username/password accounts for Team Leaders below and choose their exact permissions.
+          </p>
+
+          <div class="access-form-grid">
+            <div class="teams-section">
+              <label class="filter-group-label" for="acc-username">Username *</label>
+              <input id="acc-username" type="text" class="quick-search-input" placeholder="e.g. elena" />
+            </div>
+            <div class="teams-section">
+              <label class="filter-group-label" for="acc-password">Password *</label>
+              <input id="acc-password" type="password" class="quick-search-input" placeholder="Set TL password" />
+            </div>
+            <div class="teams-section">
+              <label class="filter-group-label" for="acc-display">Display Name</label>
+              <input id="acc-display" type="text" class="quick-search-input" placeholder="e.g. Elena Popescu" />
+            </div>
+            <div class="teams-section">
+              <label class="filter-group-label" for="acc-tl">Restrict to Team Leader (Optional)</label>
+              <input id="acc-tl" type="text" class="quick-search-input" placeholder="Exact TL name from Excel (or blank for all)" list="acc-tl-suggestions" />
+              <datalist id="acc-tl-suggestions"></datalist>
+            </div>
+            <div class="teams-section">
+              <label class="filter-group-label" for="acc-lob">Restrict to LOB (Optional)</label>
+              <input id="acc-lob" type="text" class="quick-search-input" placeholder="Exact LOB (or blank for all)" list="acc-lob-suggestions" />
+              <datalist id="acc-lob-suggestions"></datalist>
+            </div>
+          </div>
+
+          <div class="teams-section">
+            <label class="filter-group-label">Assigned Permissions</label>
+            <div class="perms-grid">
+              <label class="lob-item"><input type="checkbox" id="perm-viewOverview" checked /> View Overview &amp; KPIs</label>
+              <label class="lob-item"><input type="checkbox" id="perm-uploadWorkbook" /> Upload Workbooks</label>
+              <label class="lob-item"><input type="checkbox" id="perm-viewAllTls" /> View All TLs (Unrestricted)</label>
+              <label class="lob-item"><input type="checkbox" id="perm-exportReports" checked /> Export &amp; Copy Reports</label>
+              <label class="lob-item"><input type="checkbox" id="perm-useAiChat" checked /> Agent Search &amp; AI Chat</label>
+              <label class="lob-item"><input type="checkbox" id="perm-sendTeams" /> Send Teams Messages</label>
+              <label class="lob-item"><input type="checkbox" id="perm-manageTeamsSettings" /> Manage Teams Settings</label>
+            </div>
+          </div>
+
+          <div class="teams-row-actions">
+            <button type="button" id="acc-create-btn" class="btn primary small">+ Create / Update TL User</button>
+            <span id="acc-status" class="muted" style="font-size:13px;"></span>
+          </div>
+
+          <hr class="modal-divider" />
+
+          <div class="teams-section">
+            <div class="panel-header" style="margin-bottom:6px;">
+              <label class="filter-group-label" style="margin:0;">Created TL Accounts</label>
+              <div class="header-actions">
+                <button type="button" id="acc-copy-invite" class="btn secondary small">🔗 Copy TL Login Link</button>
+                <button type="button" id="acc-copy-env" class="btn ghost small">📋 Copy TL_USERS_JSON (Vercel)</button>
+              </div>
+            </div>
+            <div id="acc-users-list" class="teams-directory-list" style="max-height:220px;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js?v=10"></script>
   </body>
 </html>

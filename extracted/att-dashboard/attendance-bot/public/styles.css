@@ -1549,3 +1549,19 @@ main.dashboard-main {
   .kpi-row-8 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .global-search-wrap { width: 100%; }
 }
+
+
+/* =========================================
+   TL ACCESS & PERMISSIONS MODAL
+   ========================================= */
+.access-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.perms-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -1,4 +1,5 @@
 const state = {
+  currentUser: null,
   uploadId: null,
   fileName: '',
   reportDate: '',
@@ -893,6 +894,21 @@ async function uploadWorkbook() {
 
 async function analyzeWorkbook() {
   if (!state.uploadId) return;
+  let effectiveLobs = state.selectedLobs;
+  let effectiveTls = state.selectedTls;
+
+  if (state.currentUser) {
+    const perms = state.currentUser.permissions || {};
+    if (!perms.viewAllTls && state.currentUser.assignedTl) {
+      effectiveTls = [state.currentUser.assignedTl];
+      state.selectedTls = [state.currentUser.assignedTl];
+    }
+    if (state.currentUser.assignedLob) {
+      effectiveLobs = [state.currentUser.assignedLob];
+      state.selectedLobs = [state.currentUser.assignedLob];
+    }
+  }
+
   try {
     const data = await apiFetch('/api/analyze', {
       method: 'POST',
@@ -901,8 +917,8 @@ async function analyzeWorkbook() {
         records: state.records,
         fileName: state.fileName,
         reportDate: state.reportDate,
-        lobs: state.selectedLobs,
-        tls: state.selectedTls
+        lobs: effectiveLobs,
+        tls: effectiveTls
       })
     });
     state.analysis = data.analysis;
@@ -1764,12 +1780,272 @@ function initTeamsEvents() {
   });
 }
 
+/* ---------- TL Access & Permissions (Admin Passwordless) ---------- */
+const accessStore = {
+  users: [],
+  tlUsersJson: '[]',
+  inviteToken: ''
+};
+
+function loadAccessStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('sei-tl-users-bundle') || '{}');
+    if (Array.isArray(raw.users)) accessStore.users = raw.users;
+    if (raw.tlUsersJson) accessStore.tlUsersJson = raw.tlUsersJson;
+    if (raw.inviteToken) accessStore.inviteToken = raw.inviteToken;
+  } catch (e) { /* ignore */ }
+}
+
+function saveAccessStore() {
+  try {
+    localStorage.setItem('sei-tl-users-bundle', JSON.stringify(accessStore));
+  } catch (e) { /* ignore */ }
+}
+
+function applyUserPermissions(user) {
+  state.currentUser = user || null;
+
+  if (!user) {
+    // Admin mode: no login required, full rights
+    if ($('#sidebar-avatar')) $('#sidebar-avatar').textContent = 'AD';
+    if ($('#sidebar-user-name')) $('#sidebar-user-name').textContent = 'Admin (No Login)';
+    $('#nav-access-btn')?.classList.remove('hidden');
+    $('#tl-logout-btn')?.classList.add('hidden');
+    return;
+  }
+
+  const p = user.permissions || {};
+  if ($('#sidebar-avatar')) $('#sidebar-avatar').textContent = (user.displayName || user.username).slice(0, 2).toUpperCase();
+  if ($('#sidebar-user-name')) $('#sidebar-user-name').textContent = `${user.displayName || user.username} (TL)`;
+  $('#nav-access-btn')?.classList.add('hidden');
+  $('#tl-logout-btn')?.classList.remove('hidden');
+
+  $('#section-kpis')?.classList.toggle('hidden', p.viewOverview === false);
+  $('#section-analytics')?.classList.toggle('hidden', p.viewOverview === false);
+
+  $('.upload-cta')?.classList.toggle('hidden', !p.uploadWorkbook);
+  $('a[href="/api/sample"]')?.classList.toggle('hidden', !p.uploadWorkbook);
+
+  $('#copy-all')?.classList.toggle('hidden', p.exportReports === false);
+  $('#export-xlsx')?.classList.toggle('hidden', p.exportReports === false);
+  $('#export-csv')?.classList.toggle('hidden', p.exportReports === false);
+  $('#quick-export-btn')?.classList.toggle('hidden', p.exportReports === false);
+  $('#bulk-copy-btn')?.classList.toggle('hidden', p.exportReports === false);
+
+  const allowChat = p.useAiChat !== false;
+  document.querySelector('.nav-item[data-nav="search"]')?.classList.toggle('hidden', !allowChat);
+  document.querySelector('.nav-item[data-nav="chat"]')?.classList.toggle('hidden', !allowChat);
+  document.querySelector('.tab-btn[data-tab="search"]')?.classList.toggle('hidden', !allowChat);
+  document.querySelector('.tab-btn[data-tab="chat"]')?.classList.toggle('hidden', !allowChat);
+
+  const allowTeamsSend = Boolean(p.sendTeams);
+  $('#teams-send-manager-btn')?.classList.toggle('hidden', !allowTeamsSend);
+  $('#teams-auto-send-btn')?.classList.toggle('hidden', !allowTeamsSend);
+  $('#bulk-teams-btn')?.classList.toggle('hidden', !allowTeamsSend);
+
+  const allowTeamsCfg = Boolean(p.manageTeamsSettings);
+  $('#teams-open-btn')?.classList.toggle('hidden', !allowTeamsCfg);
+  $('#nav-teams-btn')?.classList.toggle('hidden', !allowTeamsCfg);
+
+  if (!p.viewAllTls && user.assignedTl) {
+    state.selectedTls = [user.assignedTl];
+    $('#tl-list')?.closest('div')?.classList.add('hidden');
+  }
+  if (user.assignedLob) {
+    state.selectedLobs = [user.assignedLob];
+    $('#lob-list')?.closest('div')?.classList.add('hidden');
+  }
+}
+
+function renderAccessUsersList() {
+  const container = $('#acc-users-list');
+  if (!container) return;
+
+  if ($('#acc-tl-suggestions')) {
+    $('#acc-tl-suggestions').innerHTML = state.tls.map(t => `<option value="${escapeHtml(t)}">`).join('');
+  }
+  if ($('#acc-lob-suggestions')) {
+    $('#acc-lob-suggestions').innerHTML = state.lobs.map(l => `<option value="${escapeHtml(l)}">`).join('');
+  }
+
+  if (!accessStore.users.length) {
+    container.innerHTML = '<div class="muted" style="font-size:12px;">No TL accounts created yet.</div>';
+    return;
+  }
+
+  container.innerHTML = accessStore.users.map((u, idx) => {
+    const scope = [u.assignedTl ? `TL: ${u.assignedTl}` : 'All TLs', u.assignedLob ? `LOB: ${u.assignedLob}` : 'All LOBs'].join(' • ');
+    const enabledPerms = Object.entries(u.permissions || {}).filter(([, v]) => v).map(([k]) => k).join(', ');
+    return `
+      <div class="teams-dir-row" style="grid-template-columns: 1fr auto;">
+        <div>
+          <strong>${escapeHtml(u.displayName || u.username)}</strong> <span class="muted">(@${escapeHtml(u.username)})</span>
+          <div class="muted" style="font-size:11px;">${escapeHtml(scope)} • Perms: ${escapeHtml(enabledPerms || 'none')}</div>
+        </div>
+        <button type="button" class="btn ghost small acc-delete-user" data-index="${idx}">Delete</button>
+      </div>`;
+  }).join('');
+}
+
+async function syncHashedUsers(usersList) {
+  const res = await apiFetch('/api/auth/hash-users', {
+    method: 'POST',
+    body: JSON.stringify({ users: usersList })
+  });
+  accessStore.users = res.users || [];
+  accessStore.tlUsersJson = res.tlUsersJson || '[]';
+  accessStore.inviteToken = res.inviteToken || '';
+  saveAccessStore();
+  renderAccessUsersList();
+}
+
+function initAccessControlEvents() {
+  $('#nav-access-btn')?.addEventListener('click', () => {
+    $('#sidebar')?.classList.remove('open');
+    renderAccessUsersList();
+    $('#access-modal')?.classList.remove('hidden');
+  });
+
+  $('#access-modal-close')?.addEventListener('click', () => $('#access-modal')?.classList.add('hidden'));
+
+  $('#acc-create-btn')?.addEventListener('click', async () => {
+    const username = $('#acc-username')?.value.trim();
+    const password = $('#acc-password')?.value;
+    const displayName = $('#acc-display')?.value.trim() || username;
+    const assignedTl = $('#acc-tl')?.value.trim() || '';
+    const assignedLob = $('#acc-lob')?.value.trim() || '';
+    const statusEl = $('#acc-status');
+
+    if (!username || !password) {
+      if (statusEl) statusEl.textContent = 'Username and password are required.';
+      return;
+    }
+
+    const permissions = {
+      viewOverview: Boolean($('#perm-viewOverview')?.checked),
+      uploadWorkbook: Boolean($('#perm-uploadWorkbook')?.checked),
+      viewAllTls: Boolean($('#perm-viewAllTls')?.checked),
+      exportReports: Boolean($('#perm-exportReports')?.checked),
+      useAiChat: Boolean($('#perm-useAiChat')?.checked),
+      sendTeams: Boolean($('#perm-sendTeams')?.checked),
+      manageTeamsSettings: Boolean($('#perm-manageTeamsSettings')?.checked)
+    };
+
+    const updated = [...accessStore.users.filter(u => u.username.toLowerCase() !== username.toLowerCase()), {
+      username,
+      password,
+      displayName,
+      assignedTl,
+      assignedLob,
+      permissions
+    }];
+
+    if (statusEl) statusEl.textContent = 'Saving...';
+    try {
+      await syncHashedUsers(updated);
+      $('#acc-username').value = '';
+      $('#acc-password').value = '';
+      $('#acc-display').value = '';
+      if (statusEl) statusEl.textContent = `✓ Saved TL user "${username}".`;
+      logActivity(`Created/updated TL user "${username}"`);
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `✕ ${err.message}`;
+    }
+  });
+
+  document.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('.acc-delete-user');
+    if (delBtn) {
+      const idx = Number(delBtn.dataset.index);
+      const updated = accessStore.users.filter((_, i) => i !== idx);
+      await syncHashedUsers(updated);
+    }
+  });
+
+  $('#acc-copy-invite')?.addEventListener('click', async () => {
+    if (!accessStore.inviteToken) {
+      $('#acc-status').textContent = 'Create at least one TL user first.';
+      return;
+    }
+    const url = `${window.location.origin}/?tl=1&invite=${encodeURIComponent(accessStore.inviteToken)}`;
+    await copyText(url);
+    $('#acc-status').textContent = '✓ Copied TL Login Link to clipboard!';
+  });
+
+  $('#acc-copy-env')?.addEventListener('click', async () => {
+    await copyText(accessStore.tlUsersJson || '[]');
+    $('#acc-status').textContent = '✓ Copied TL_USERS_JSON for Vercel Environment Variables!';
+  });
+
+  $('#tl-login-submit')?.addEventListener('click', async () => {
+    const username = $('#tl-login-username')?.value.trim();
+    const password = $('#tl-login-password')?.value;
+    const errEl = $('#tl-login-error');
+    const params = new URLSearchParams(window.location.search);
+    const inviteToken = params.get('invite') || accessStore.inviteToken || '';
+
+    if (errEl) errEl.textContent = '';
+    try {
+      const res = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password, inviteToken })
+      });
+      sessionStorage.setItem('sei-tl-session', res.token);
+      $('#tl-login-overlay')?.classList.add('hidden');
+      applyUserPermissions(res.user);
+      logActivity(`Signed in as ${res.user.displayName} (TL)`);
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+    }
+  });
+
+  $('#tl-login-password')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('#tl-login-submit')?.click();
+  });
+
+  $('#tl-logout-btn')?.addEventListener('click', () => {
+    sessionStorage.removeItem('sei-tl-session');
+    window.location.href = `${window.location.origin}/?tl=1`;
+  });
+}
+
+async function initAuthGate() {
+  loadAccessStore();
+  initAccessControlEvents();
+
+  const params = new URLSearchParams(window.location.search);
+  const isTlPortal = params.get('tl') === '1' || params.has('invite');
+  const savedSession = sessionStorage.getItem('sei-tl-session');
+
+  if (savedSession) {
+    try {
+      const res = await apiFetch('/api/auth/verify', {
+        method: 'POST',
+        body: JSON.stringify({ token: savedSession })
+      });
+      applyUserPermissions(res.user);
+      return;
+    } catch (e) {
+      sessionStorage.removeItem('sei-tl-session');
+    }
+  }
+
+  if (isTlPortal) {
+    $('#tl-login-overlay')?.classList.remove('hidden');
+    return;
+  }
+
+  // Default Admin mode: works immediately without username or password
+  applyUserPermissions(null);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initTabs();
   initEvents();
   loadTeamsConfig();
   initTeamsEvents();
+  initAuthGate();
   renderLobs();
   renderTls();
   renderSummary();
